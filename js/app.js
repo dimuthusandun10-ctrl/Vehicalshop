@@ -106,11 +106,12 @@ async function initApp(){
    ========================================================= */
 function registerPwaServiceWorker(){
   if('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')){
-    window.addEventListener('load', () => {
+    const registerSW = () => {
       navigator.serviceWorker.register('/service-worker.js', { scope: '/' })
         .then(reg => {
           console.log('✅ PWA Service Worker registered, scope:', reg.scope);
           window._swReg = reg;
+          try { reg.update(); } catch(_){}
 
           // If a new worker is already waiting (from a background fetch), show update banner immediately
           if(reg.waiting){
@@ -140,7 +141,13 @@ function registerPwaServiceWorker(){
           });
         })
         .catch(err => console.warn('PWA SW registration notice:', err));
-    });
+    };
+
+    if(document.readyState === 'complete'){
+      registerSW();
+    } else {
+      window.addEventListener('load', registerSW, { once: true });
+    }
 
     // When the new Service Worker activates and claims clients, reload page only if NOT mid-update
     const hadController = Boolean(navigator.serviceWorker.controller);
@@ -208,8 +215,7 @@ async function checkForCloudflareUpdates(force = false){
       if(match && match[1]){
         const remoteVer = match[1];
         window._availableRemoteVersion = remoteVer;
-        const storedVer = localStorage.getItem('pos.appVersion');
-        if(remoteVer !== CURRENT_APP_VERSION && remoteVer !== storedVer){
+        if(remoteVer !== CURRENT_APP_VERSION){
           console.log('⚡ Real-time new version detected on Cloudflare:', remoteVer, 'Current:', CURRENT_APP_VERSION);
           showUpdateBannerDirect(remoteVer);
           updateTopbarUpdateBadge(remoteVer);

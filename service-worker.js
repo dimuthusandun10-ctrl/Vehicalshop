@@ -178,8 +178,9 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Skip non-GET requests and cloud backends
+  // Skip non-GET requests, service-worker script itself, and cloud backends
   if (req.method !== 'GET' ||
+      url.pathname === '/service-worker.js' ||
       url.hostname.includes('firebase') ||
       url.hostname.includes('firestore') ||
       url.hostname.includes('googleapis') ||
