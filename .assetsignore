@@ -1,0 +1,14 @@
+.git
+.gitattributes
+.gitignore
+.wrangler
+.dev.vars*
+Vehicalshop/
+docs/
+functions/
+scripts/
+worker.js
+wrangler.jsonc
+firestore.rules
+Start-POS.bat
+icons/generate-icons.js
