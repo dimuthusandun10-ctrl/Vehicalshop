@@ -2,7 +2,7 @@
    js/app.js - Application Lifecycle & Global Event Listeners
    ========================================================= */
 
-const CURRENT_APP_VERSION = 'v2.8.6';
+const CURRENT_APP_VERSION = 'v2.8.7';
 window.CURRENT_APP_VERSION = CURRENT_APP_VERSION;
 function resolveAppVersion(){
   return CURRENT_APP_VERSION;
@@ -188,13 +188,28 @@ let _updateBannerTimer = null;
 
 function updateTopbarUpdateBadge(newVer){
   const badge = document.getElementById('topbarUpdateBadge');
-  if(!badge) return;
-  if(newVer && newVer !== CURRENT_APP_VERSION){
-    badge.innerHTML = `🚀 Update (${newVer})`;
-    badge.classList.remove('hidden');
-    badge.onclick = () => forceUpdateApp(newVer);
-  } else {
-    badge.classList.add('hidden');
+  if(badge){
+    if(newVer && newVer !== CURRENT_APP_VERSION){
+      badge.innerHTML = `🚀 Update (${newVer})`;
+      badge.classList.remove('hidden');
+      badge.onclick = () => forceUpdateApp(newVer);
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+  const loginUpd = document.getElementById('loginUpdateBtn');
+  if(loginUpd){
+    if(newVer && newVer !== CURRENT_APP_VERSION){
+      loginUpd.innerHTML = `🚀 Update (${newVer})`;
+      loginUpd.style.color = '#10b981';
+      loginUpd.style.fontWeight = '700';
+      loginUpd.onclick = () => forceUpdateApp(newVer);
+    } else {
+      loginUpd.innerHTML = `🔄 Update (${CURRENT_APP_VERSION})`;
+      loginUpd.style.color = '';
+      loginUpd.style.fontWeight = '';
+      loginUpd.onclick = () => forceUpdateApp();
+    }
   }
 }
 
@@ -284,10 +299,10 @@ function showUpdateBannerDirect(newVer){
   if(_updateBannerTimer) clearTimeout(_updateBannerTimer);
   _updateBannerTimer = setTimeout(() => {
     dismissUpdateBanner();
-  }, 4000);
+  }, 20000);
 
   banner.onmouseenter = () => { if(_updateBannerTimer) clearTimeout(_updateBannerTimer); };
-  banner.onmouseleave = () => { _updateBannerTimer = setTimeout(dismissUpdateBanner, 2000); };
+  banner.onmouseleave = () => { _updateBannerTimer = setTimeout(dismissUpdateBanner, 8000); };
 }
 
 function dismissUpdateBanner(immediate = false){
