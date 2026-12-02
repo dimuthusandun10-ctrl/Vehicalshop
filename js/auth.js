@@ -6,8 +6,8 @@
    PROTECTED SUPER ADMIN IDENTIFIER HELPERS
    ========================================================= */
 const PROTECTED_SUPERADMIN_EMAILS = [
-  'info.dimuthudishan2002@gmail.com',
   'dimuthusandun10@gmail.com',
+  'info.dimuthudishan2002@gmail.com',
   'superadmin@autoparts.local',
   'superadmin@autoparts.lk'
 ];
@@ -290,7 +290,7 @@ async function doLogin(){
     if(normalized.includes('@')){
       email = normalized;
     } else if(isSuperAlias){
-      email = 'info.dimuthudishan2002@gmail.com';
+      email = 'dimuthusandun10@gmail.com';
     } else {
       email = `${normalized}@autoparts.local`;
     }
@@ -1367,7 +1367,7 @@ async function unlockScreen(){
 
         if(shouldAttemptSignIn){
           const fallbackEmail = (user.role === 'superadmin')
-            ? (user.username === 'dimuthusandun10@gmail.com' ? 'dimuthusandun10@gmail.com' : 'info.dimuthudishan2002@gmail.com')
+            ? 'dimuthusandun10@gmail.com'
             : (user.username ? `${user.username.toLowerCase()}@autoparts.local` : null);
 
           const knownEmails = [
