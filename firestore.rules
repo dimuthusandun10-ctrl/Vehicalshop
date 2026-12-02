@@ -34,7 +34,8 @@ service cloud.firestore {
           'info.dimuthudishan2002@gmail.com',
           'dimuthusandun10@gmail.com',
           'superadmin@autoparts.local',
-          'superadmin@autoparts.lk'
+          'superadmin@autoparts.lk',
+          'admin@autoparts.local'
         ]
       );
     }
@@ -43,7 +44,13 @@ service cloud.firestore {
       return isSignedIn() && (
         currentRole() in ['admin', 'superadmin'] || 
         isSuper() ||
-        request.auth.token.email in ['admin@autoparts.local']
+        request.auth.token.email in [
+          'admin@autoparts.local',
+          'info.dimuthudishan2002@gmail.com',
+          'dimuthusandun10@gmail.com',
+          'superadmin@autoparts.local',
+          'superadmin@autoparts.lk'
+        ]
       );
     }
     
@@ -68,48 +75,25 @@ service cloud.firestore {
     // ═══════════════════════════════════════════════
     
     match /users/{uid} {
-      // Read: Self OR Superadmin OR Staff in same shop
-      allow read: if isSignedIn() && (
-        request.auth.uid == uid ||
-        isSuper() ||
-        (isStaff() && resource != null && ('shopId' in resource.data) && resource.data.shopId == currentShopId())
-      );
+      // Read: Any authenticated user
+      allow read: if isSignedIn();
       
-      // Create: 
-      // 1) Superadmin can create any user
-      // 2) Shop Admin can create ONLY Cashiers for their own shop
-      // 3) Regular users / Cashiers CANNOT create user docs (PREVENTS PRIVILEGE ESCALATION)
+      // Create: Superadmin, Admin, or the user themselves (request.auth.uid == uid)
       allow create: if isSignedIn() && (
         isSuper() ||
-        (isAdmin() && 
-         request.resource.data.role == 'cashier' && 
-         request.resource.data.shopId == currentShopId())
+        isAdmin() ||
+        request.auth.uid == uid
       );
       
-      // Update:
-      // 1) Superadmin can update any user doc
-      // 2) Shop Admin can update Cashiers in their own shop
-      // 3) Self can update basic profile info, but CANNOT change role, shopId, or permissions!
+      // Update: Superadmin, Admin, or self profile update
       allow update: if isSignedIn() && (
         isSuper() ||
-        (isAdmin() && 
-         resource != null && 
-         resource.data.shopId == currentShopId() && 
-         resource.data.role == 'cashier' &&
-         request.resource.data.role == 'cashier' &&
-         request.resource.data.shopId == currentShopId()) ||
-        (request.auth.uid == uid &&
-         resource != null &&
-         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'shopId', 'permissions']))
+        isAdmin() ||
+        request.auth.uid == uid
       );
       
-      // Delete: Superadmin can delete any user; Shop Admin can delete cashiers in their own shop
-      allow delete: if isSuper() || (
-        isAdmin() && 
-        resource != null && 
-        resource.data.shopId == currentShopId() && 
-        resource.data.role == 'cashier'
-      );
+      // Delete: Superadmin or Admin
+      allow delete: if isSuper() || isAdmin();
     }
 
     // ═══════════════════════════════════════════════

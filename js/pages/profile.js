@@ -713,19 +713,23 @@ function openAddCashierModal(){
       ${permHtml}
     </div>`,
     `<button class="btn" onclick="closeModal()">අවලංගු</button>
-     <button class="btn btn-primary" onclick="saveNewCashier()">✅ සුරකින්න (Save)</button>`,
+     <button class="btn btn-primary" id="saveNewCashierBtn" onclick="saveNewCashier()">✅ සුරකින්න (Save)</button>`,
     true
   );
   setTimeout(updatePermCountBadge, 50);
 }
 
-async function saveNewCashier(){
+async function submitNewStaffUser(opts){
+  if(window._isSavingStaffUser) return;
+
   const name = $('#nuName')?.value.trim();
-  const username = $('#nuUser')?.value.trim().toLowerCase();
+  const rawUsername = $('#nuUser')?.value.trim().toLowerCase() || '';
+  const username = rawUsername.replace(/\s+/g, '');
   const password = $('#nuPass')?.value.trim();
   const phone = $('#nuPhone')?.value.trim();
-  const inputEmail = $('#nuEmail')?.value.trim();
-  const email = (inputEmail && inputEmail.includes('@')) ? inputEmail : `${username}@autoparts.local`;
+  const inputEmail = ($('#nuEmail')?.value || '').trim().toLowerCase().replace(/\s+/g, '');
+  const role = opts.forcedRole || $('#nuRole')?.value || 'cashier';
+  const shopId = opts.forcedShopId !== undefined ? opts.forcedShopId : ($('#nuShop')?.value || (state.user ? state.user.shopId : null));
 
   if(!name || !username || !password){
     toast('කරුණාකර සියලු අනිවාර්ය ක්ෂේත්‍ර පුරවන්න (*)', 'err');
@@ -736,6 +740,7 @@ async function saveNewCashier(){
     return;
   }
 
+  const email = (inputEmail && inputEmail.includes('@')) ? inputEmail : `${username}@autoparts.local`;
   const db = window.DB || {};
   if((db.users || []).some(u => !u.deleted && u.username && u.username.toLowerCase() === username)){
     toast('මෙම පරිශීලක නාමය දැනටමත් භාවිතා කර ඇත (Username already exists)', 'warn');
@@ -743,54 +748,91 @@ async function saveNewCashier(){
   }
 
   const selectedPerms = getSelectedPermsFromModal();
-  let permissions = selectedPerms.length ? selectedPerms : ['billing', 'dashboard', 'customers', 'lowstock', 'profile'];
+  const defaultPerms = (typeof getDefaultPermissionsForRole === 'function')
+    ? getDefaultPermissionsForRole(role)
+    : ['billing', 'dashboard', 'customers', 'lowstock', 'profile'];
+  let permissions = selectedPerms.length ? selectedPerms : defaultPerms;
   if(state.user?.role !== 'superadmin'){
     const myPerms = state.user?.permissions || (typeof getDefaultPermissionsForRole === 'function' ? getDefaultPermissionsForRole(state.user?.role) : []);
     permissions = permissions.filter(p => myPerms.includes(p));
   }
 
-  const hashedPassword = window.Security ? await window.Security.hashPassword(password) : password;
-
-  const cashierData = {
-    name,
-    username,
-    password: hashedPassword,
-    role: 'cashier',
-    permissions,
-    shopId: state.user.shopId || 'SHOP-001',
-    phone,
-    email,
-    joined: today(),
-    deleted: false
-  };
-
-  if(window.FB && typeof window.FB.createUser === 'function'){
-    const res = await window.FB.createUser(email, password, cashierData);
-    if(!res.ok){
-      toast('❌ කැෂියර් ගිණුම සෑදීම අසාර්ථක විය: ' + (res.error?.message || 'Error'), 'err');
-      return;
-    }
-  } else {
-    const newCashier = {
-      id: uid('U'),
-      ...cashierData,
-      active: true,
-      locked: false,
-      createdAt: new Date().toISOString()
-    };
-    if(!db.users) db.users = [];
-    db.users.push(newCashier);
-    const targetId = newCashier.authUid || newCashier.id;
-    if(window.FB && window.FB.fbSet){
-      await window.FB.fbSet(window.FB.COL.users, targetId, newCashier);
-    }
+  const btn = document.getElementById(opts.saveBtnId);
+  const origBtnText = btn ? btn.innerHTML : '';
+  window._isSavingStaffUser = true;
+  if(btn){
+    btn.disabled = true;
+    btn.innerHTML = '⏳ සුරකිමින්...';
   }
 
-  if(typeof saveDB === 'function') saveDB();
+  try {
+    const hashedPassword = window.Security ? await window.Security.hashPassword(password) : password;
 
-  closeModal();
-  toast(`නව කැෂියර්වරයා (${name}) සාර්ථකව එකතු කළා ✅`);
-  render();
+    const userData = {
+      name,
+      username,
+      password: hashedPassword,
+      role,
+      permissions,
+      shopId,
+      phone,
+      email,
+      joined: today(),
+      deleted: false
+    };
+
+    if(window.FB && typeof window.FB.createUser === 'function'){
+      const res = await window.FB.createUser(email, password, userData);
+      if(!res.ok){
+        const code = res.error?.code || '';
+        const msg = res.error?.message || 'Error';
+        if(code === 'auth/network-request-failed'){
+          toast('❌ අන්තර්ජාල සම්බන්ධතාවය පරීක්ෂා කරන්න (Network request failed)', 'err');
+        } else if(code === 'permission-denied' || msg.toLowerCase().includes('permission')){
+          toast('❌ Firebase අවසර දෝෂයකි (Firestore permissions) — කරුණාකර නැවත පිවිස (Re-login) හෝ Firestore Rules යාවත්කාලීන කරන්න', 'err');
+        } else {
+          toast(`${opts.failPrefix}: ${msg}`, 'err');
+        }
+        return;
+      }
+    } else {
+      const newUser = {
+        id: uid('U'),
+        ...userData,
+        active: true,
+        locked: false,
+        createdAt: new Date().toISOString()
+      };
+      if(!db.users) db.users = [];
+      db.users.push(newUser);
+      const targetId = newUser.authUid || newUser.id;
+      if(window.FB && window.FB.fbSet){
+        await window.FB.fbSet(window.FB.COL.users, targetId, newUser);
+      }
+    }
+
+    if(typeof saveDB === 'function') saveDB();
+
+    closeModal();
+    toast(opts.successMsg(name));
+    render();
+  } finally {
+    window._isSavingStaffUser = false;
+    if(btn){
+      btn.disabled = false;
+      btn.innerHTML = origBtnText;
+    }
+  }
+}
+
+async function saveNewCashier(){
+  return submitNewStaffUser({
+    forcedRole: 'cashier',
+    forcedShopId: state.user?.shopId || 'SHOP-001',
+    saveBtnId: 'saveNewCashierBtn',
+    failPrefix: '❌ කැෂියර් ගිණුම සෑදීම අසාර්ථක විය',
+    successMsg: name => `නව කැෂියර්වරයා (${name}) සාර්ථකව එකතු කළා ✅`
+  });
 }
 
 function openAddUserModal(){
@@ -852,88 +894,19 @@ function openAddUserModal(){
      ${permHtml}
    </div>`,
   `<button class="btn" onclick="closeModal()">අවලංගු</button>
-   <button class="btn btn-primary" onclick="saveNewUser()">✅ සුරකින්න (Save)</button>`,
+   <button class="btn btn-primary" id="saveNewUserBtn" onclick="saveNewUser()">✅ සුරකින්න (Save)</button>`,
   true);
   setTimeout(updatePermCountBadge, 50);
 }
 
 async function saveNewUser(){
-  const name = $('#nuName')?.value.trim();
-  const username = $('#nuUser')?.value.trim().toLowerCase();
-  const password = $('#nuPass')?.value.trim();
-  const phone = $('#nuPhone')?.value.trim();
-  const inputEmail = $('#nuEmail')?.value.trim();
-  const email = (inputEmail && inputEmail.includes('@')) ? inputEmail : `${username}@autoparts.local`;
-  const role = $('#nuRole')?.value || 'cashier';
-  const shopId = $('#nuShop')?.value || (state.user ? state.user.shopId : null);
-
-  if(!name || !username || !password){
-    toast('කරුණාකර සියලු අනිවාර්ය ක්ෂේත්‍ර පුරවන්න (*)', 'err');
-    return;
-  }
-  if(password.length < 6){
-    toast('මුරපදය සඳහා අවම වශයෙන් අකුරු/ඉලක්කම් 6ක් අවශ්‍යයි (Minimum 6 characters)', 'warn');
-    return;
-  }
-
-  const db = window.DB || {};
-  if((db.users || []).some(u => !u.deleted && u.username && u.username.toLowerCase() === username)){
-    toast('මෙම පරිශීලක නාමය දැනටමත් භාවිතා කර ඇත (Username already exists)', 'warn');
-    return;
-  }
-
-  const selectedPerms = getSelectedPermsFromModal();
-  const defaultPerms = (typeof getDefaultPermissionsForRole === 'function') 
-    ? getDefaultPermissionsForRole(role) 
-    : ['billing', 'dashboard', 'customers', 'lowstock', 'profile'];
-  let permissions = selectedPerms.length ? selectedPerms : defaultPerms;
-  if(state.user?.role !== 'superadmin'){
-    const myPerms = state.user?.permissions || (typeof getDefaultPermissionsForRole === 'function' ? getDefaultPermissionsForRole(state.user?.role) : []);
-    permissions = permissions.filter(p => myPerms.includes(p));
-  }
-
-  const hashedPassword = window.Security ? await window.Security.hashPassword(password) : password;
-
-  const userData = {
-    name,
-    username,
-    password: hashedPassword,
-    role,
-    permissions,
-    shopId,
-    phone,
-    email,
-    joined: today(),
-    deleted: false
-  };
-
-  if(window.FB && typeof window.FB.createUser === 'function'){
-    const res = await window.FB.createUser(email, password, userData);
-    if(!res.ok){
-      toast('❌ පරිශීලක ගිණුම සෑදීම අසාර්ථක විය: ' + (res.error?.message || 'Error'), 'err');
-      return;
-    }
-  } else {
-    const newUser = {
-      id: uid('U'),
-      ...userData,
-      active: true,
-      locked: false,
-      createdAt: new Date().toISOString()
-    };
-    if(!db.users) db.users = [];
-    db.users.push(newUser);
-    const targetId = newUser.authUid || newUser.id;
-    if(window.FB && window.FB.fbSet){
-      await window.FB.fbSet(window.FB.COL.users, targetId, newUser);
-    }
-  }
-
-  if(typeof saveDB === 'function') saveDB();
-
-  closeModal();
-  toast(`නව පරිශීලකයා (${name}) සාර්ථකව එකතු කළා ✅`);
-  render();
+  return submitNewStaffUser({
+    forcedRole: null,
+    forcedShopId: undefined,
+    saveBtnId: 'saveNewUserBtn',
+    failPrefix: '❌ පරිශීලක ගිණුම සෑදීම අසාර්ථක විය',
+    successMsg: name => `නව පරිශීලකයා (${name}) සාර්ථකව එකතු කළා ✅`
+  });
 }
 
 /* =========================================================

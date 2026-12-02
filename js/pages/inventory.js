@@ -116,24 +116,29 @@ function renderInvList(){
   const cntEl = document.getElementById('invResultsCount');
   if(cntEl) cntEl.textContent = list.length + ' භාණ්ඩ';
 
-  // Paginate
+  // Paginate (mobile cards use INV_PER_PAGE; desktop table shows all matching items)
+  const totalPages = Math.ceil(list.length / INV_PER_PAGE) || 1;
+  if(state.invPage > totalPages) state.invPage = totalPages;
+  if(state.invPage < 1) state.invPage = 1;
+
   const start = (state.invPage - 1) * INV_PER_PAGE;
   const end = start + INV_PER_PAGE;
   const paged = list.slice(start, end);
-  const totalPages = Math.ceil(list.length / INV_PER_PAGE) || 1;
+  const isDesktop = window.innerWidth > 820;
 
   const infoEl = document.getElementById('invPaginationInfo');
   if(infoEl){
     infoEl.textContent = list.length > 0
-      ? `${start + 1}-${Math.min(end, list.length)} / ${list.length}`
+      ? (isDesktop ? `1-${list.length} / ${list.length}` : `${start + 1}-${Math.min(end, list.length)} / ${list.length}`)
       : '';
   }
 
   // ─── DESKTOP TABLE ───
   const tableBody = document.querySelector('.inv-table tbody');
   if(tableBody){
-    tableBody.innerHTML = paged.length
-      ? paged.map(p => `
+    const desktopItems = isDesktop ? list : paged;
+    tableBody.innerHTML = desktopItems.length
+      ? desktopItems.map(p => `
         <tr>
           <td style="font-family:'Inter',monospace;font-size:12px">
             <b>${esc(p.code)}</b>

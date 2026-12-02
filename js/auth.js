@@ -270,8 +270,12 @@ async function doLogin(){
         (isSuperAdminIdentifier(normalized) && (x.role === 'superadmin' || x.username === 'superadmin'))
       )
     );
-    if(localUser && (localUser.authEmail || localUser.email) && !isSuperAdminIdentifier(normalized) && !u.includes('@')){
-      email = localUser.authEmail || localUser.email;
+    if(localUser && !isSuperAdminIdentifier(normalized)){
+      if(localUser.authEmail){
+        email = localUser.authEmail;
+      } else if(!u.includes('@') && localUser.email){
+        email = localUser.email;
+      }
     }
 
     // 3. Status checks
@@ -1217,8 +1221,8 @@ async function unlockScreen(){
       }
     }
 
-    // 4. Fallback: verify via Firebase Auth signInWithEmailAndPassword across all candidate emails
-    if(!isValid && window.FB){
+    // 4. Verify or restore Firebase Auth session across candidate emails
+    if(window.FB && (typeof navigator === 'undefined' || navigator.onLine)){
       try {
         if(typeof window.FB.initFirebase === 'function'){
           await window.FB.initFirebase();
@@ -1226,10 +1230,11 @@ async function unlockScreen(){
         const authMod = (typeof window.FB.getAuthModule === 'function') ? window.FB.getAuthModule() : null;
         const auth = (typeof window.FB.getAuth === 'function') ? window.FB.getAuth() : null;
 
-        if(auth && authMod){
+        if(auth && authMod && (!isValid || !auth.currentUser)){
           const candidateEmails = [
             auth.currentUser?.email,
             sessionStorage.getItem('pos.authEmail'),
+            user.authEmail,
             user.email,
             (user.role === 'superadmin' ? 'info.dimuthudishan2002@gmail.com' : null),
             (user.role === 'superadmin' ? 'dimuthusandun10@gmail.com' : null),
@@ -1248,16 +1253,22 @@ async function unlockScreen(){
           for(const em of uniqueEmails){
             try {
               await authMod.signInWithEmailAndPassword(auth, em, entered);
-              isValid = true;
-              // Save verified hash for instant future unlocks
-              if(window.Security && typeof window.Security.hashPassword === 'function'){
-                try {
-                  const newHash = await window.Security.hashPassword(entered);
-                  sessionStorage.setItem('pos.unlockPasswordHash', newHash);
-                  localStorage.setItem('pos.unlockPasswordHash', newHash);
-                  user.password = newHash;
-                  user.email = em;
-                } catch(_){}
+              sessionStorage.setItem('pos.authEmail', em);
+              if(window.FB && typeof window.FB.resetPermissionDenied === 'function'){
+                window.FB.resetPermissionDenied();
+              }
+              if(!isValid){
+                isValid = true;
+                // Save verified hash for instant future unlocks
+                if(window.Security && typeof window.Security.hashPassword === 'function'){
+                  try {
+                    const newHash = await window.Security.hashPassword(entered);
+                    sessionStorage.setItem('pos.unlockPasswordHash', newHash);
+                    localStorage.setItem('pos.unlockPasswordHash', newHash);
+                    user.password = newHash;
+                    user.email = em;
+                  } catch(_){}
+                }
               }
               break;
             } catch(fbAuthErr){

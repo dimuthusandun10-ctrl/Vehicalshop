@@ -972,22 +972,28 @@ function setDiscountType(type){
 }
 
 function onDiscountKeyDown(e){
+  // Ignore synthetic, autofill, or IME composition events without a valid string key
+  if(!e || typeof e.key !== 'string' || e.isComposing || e.key === 'Unidentified' || e.key === 'Process') return;
+
+  const key = e.key;
+  const lowerKey = key.toLowerCase();
+
   // Allow navigation & editing keys
   const navKeys = ['Backspace', 'Tab', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', 'Escape', 'Home', 'End'];
-  if(navKeys.includes(e.key)) return;
+  if(navKeys.includes(key)) return;
 
   // Allow copy/paste/select-all
-  if((e.ctrlKey || e.metaKey) && ['a', 'c', 'v', 'x', 'z'].includes(e.key.toLowerCase())) return;
+  if((e.ctrlKey || e.metaKey) && ['a', 'c', 'v', 'x', 'z'].includes(lowerKey)) return;
 
   // Disallow invalid characters for positive numbers ('-', '+', 'e', 'E')
-  if(e.key === '-' || e.key === '+' || e.key.toLowerCase() === 'e'){
+  if(key === '-' || key === '+' || lowerKey === 'e'){
     e.preventDefault();
     return;
   }
 
   // Allow only single decimal point
-  if(e.key === '.'){
-    const val = e.target.value || '';
+  if(key === '.'){
+    const val = (e.target && e.target.value) || '';
     if(val.includes('.')){
       e.preventDefault();
     }
@@ -995,7 +1001,7 @@ function onDiscountKeyDown(e){
   }
 
   // Allow only digits 0-9
-  if(!/^[0-9]$/.test(e.key)){
+  if(!/^[0-9]$/.test(key)){
     e.preventDefault();
   }
 }

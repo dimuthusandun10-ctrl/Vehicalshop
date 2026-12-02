@@ -121,25 +121,32 @@ async function createUserWithoutLogout(email, password, userDoc){
 
   const { initializeApp, deleteApp } = _fbModules.appMod;
   const { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, updatePassword, signOut } = _fbModules.authMod;
-  const { doc, setDoc } = _fbModules.fsMod;
+  const { doc, setDoc, getFirestore } = _fbModules.fsMod;
 
   // Secondary Firebase App instance ensures primary Superadmin/Admin session remains untouched
   const secondaryAppName = 'creator-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7);
-  let cleanEmail = (email || '').trim().toLowerCase();
+  let cleanEmail = (email || '').trim().toLowerCase().replace(/\s+/g, '');
   if(!cleanEmail.includes('@')){
     cleanEmail = `${cleanEmail}@autoparts.local`;
   }
   let authEmail = cleanEmail;
+  let secondaryApp = null;
+  let secondaryAuth = null;
 
   try {
+    // Wait briefly for primary Firebase Auth session if still initializing
+    await ensureFirebaseAuth();
+
     secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
-    const secondaryAuth = getAuth(secondaryApp);
+    secondaryAuth = getAuth(secondaryApp);
 
     let uid = null;
+    let createdNewAuthUser = false;
     try {
       // 1. Create Firebase Auth user in secondary app
       const credential = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
       uid = credential.user.uid;
+      createdNewAuthUser = true;
     } catch(createErr){
       // If user was previously deleted or email already exists in Firebase Auth
       if(createErr && (createErr.code === 'auth/email-already-in-use' || createErr.message?.includes('email-already-in-use'))){
@@ -153,10 +160,11 @@ async function createUserWithoutLogout(email, password, userDoc){
           }
         } catch(signErr){
           // If password was different, generate a unique auth alias while keeping cleanEmail for display & lookup
-          const salt = Date.now().toString(36).slice(-5);
+          const salt = Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
           authEmail = cleanEmail.replace(/(@.*)$/, `.${salt}$1`);
           const aliasCred = await createUserWithEmailAndPassword(secondaryAuth, authEmail, password);
           uid = aliasCred.user.uid;
+          createdNewAuthUser = true;
         }
       } else {
         throw createErr;
@@ -183,21 +191,44 @@ async function createUserWithoutLogout(email, password, userDoc){
       createdBy
     };
 
-    // 3. Write Firestore document via primary Firestore instance (authenticated as Superadmin/Admin)
-    await setDoc(doc(_fbDb, 'users', uid), userData);
+    // 3. Write Firestore document via primary Firestore instance, or fallback to secondaryAuth user (self-create rule)
+    let writeSuccess = false;
+    let lastWriteErr = null;
+    if(_fbAuth && _fbAuth.currentUser){
+      try {
+        await setDoc(doc(_fbDb, 'users', uid), userData);
+        writeSuccess = true;
+      } catch(fsErr){
+        lastWriteErr = fsErr;
+        console.warn('Primary Firestore setDoc failed, attempting write via secondaryApp auth:', fsErr);
+      }
+    }
 
-    // 4. Sign out secondary auth
-    try {
-      await signOut(secondaryAuth);
-    } catch(_){}
+    if(!writeSuccess){
+      try {
+        if(getFirestore && secondaryApp){
+          const secDb = getFirestore(secondaryApp);
+          await setDoc(doc(secDb, 'users', uid), userData);
+          writeSuccess = true;
+        }
+      } catch(secErr){
+        lastWriteErr = secErr;
+        console.warn('Secondary auth write also failed:', secErr);
+      }
+    }
 
-    // 5. Delete secondary app instance
-    try {
-      await deleteApp(secondaryApp);
-      secondaryApp = null;
-    } catch(_){}
+    if(!writeSuccess){
+      // Avoid leaving orphaned Firebase Auth accounts when Firestore rejects profile creation
+      if(createdNewAuthUser && secondaryAuth?.currentUser && typeof secondaryAuth.currentUser.delete === 'function'){
+        try { await secondaryAuth.currentUser.delete(); } catch(_){}
+      }
+      if(lastWriteErr && typeof checkPermissionError === 'function'){
+        checkPermissionError(lastWriteErr, 'createUser');
+      }
+      throw (lastWriteErr || new Error('Failed to save user profile to Firestore.'));
+    }
 
-    // 6. Update local in-memory DB and cache
+    // 4. Update local in-memory DB and cache only after Firestore write succeeds
     if(!db.users) db.users = [];
     const idx = db.users.findIndex(x => x.id === uid || x.authUid === uid || (x.username && userDoc.username && x.username.toLowerCase() === userDoc.username.toLowerCase()));
     if(idx >= 0){
@@ -213,14 +244,15 @@ async function createUserWithoutLogout(email, password, userDoc){
 
     return { ok: true, uid, user: userData };
   } catch(err){
-    if(secondaryApp){
-      try {
-        const { deleteApp } = _fbModules.appMod;
-        await deleteApp(secondaryApp);
-      } catch(_){}
-    }
     console.error('Error in createUserWithoutLogout:', err);
     return { ok: false, error: err };
+  } finally {
+    if(secondaryAuth){
+      try { await signOut(secondaryAuth); } catch(_){}
+    }
+    if(secondaryApp){
+      try { await deleteApp(secondaryApp); } catch(_){}
+    }
   }
 }
 
