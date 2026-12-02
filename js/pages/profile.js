@@ -437,8 +437,35 @@ async function submitChangePassword(){
     return;
   }
 
+  // Sync Firebase Auth password first when online so Auth & bcrypt stay aligned
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  if(isOnline && window.FB && typeof window.FB.updatePassword === 'function'){
+    try {
+      await window.FB.updatePassword(newP);
+    } catch(fbPassErr){
+      const auth = window.FB.getAuth ? window.FB.getAuth() : null;
+      const em = auth?.currentUser?.email || sessionStorage.getItem('pos.authEmail') || localStorage.getItem('pos.authEmail') || state.user?.authEmail || state.user?.email;
+      if(em && typeof window.FB.signIn === 'function'){
+        try {
+          await window.FB.signIn(em, curr);
+          await window.FB.updatePassword(newP);
+        } catch(retryErr){
+          toast('❌ Firebase මුරපදය යාවත්කාලීන කිරීම අසාර්ථක විය: ' + (retryErr.message || 'Error'), 'err');
+          return;
+        }
+      } else {
+        toast('❌ Firebase මුරපදය යාවත්කාලීන කිරීම අසාර්ථක විය: ' + (fbPassErr.message || 'Error'), 'err');
+        return;
+      }
+    }
+  }
+
   // Hash new password using bcrypt
   const hashed = window.Security ? await window.Security.hashPassword(newP) : newP;
+  try {
+    sessionStorage.setItem('pos.unlockPasswordHash', hashed);
+    localStorage.setItem('pos.unlockPasswordHash', hashed);
+  } catch(_){}
 
   const db = window.DB || {};
   const user = (db.users || []).find(u => u.id === state.user.id || u.authUid === state.user.authUid);
@@ -746,6 +773,10 @@ async function submitNewStaffUser(opts){
     toast('මෙම පරිශීලක නාමය දැනටමත් භාවිතා කර ඇත (Username already exists)', 'warn');
     return;
   }
+  if(inputEmail && (db.users || []).some(u => !u.deleted && u.email && u.email.toLowerCase() === inputEmail)){
+    toast('මෙම Email ලිපිනය දැනටමත් වෙනත් ගිණුමක් සඳහා භාවිතා කර ඇත (Email already exists)', 'warn');
+    return;
+  }
 
   const selectedPerms = getSelectedPermsFromModal();
   const defaultPerms = (typeof getDefaultPermissionsForRole === 'function')
@@ -917,9 +948,10 @@ function openEditUserModal(userId){
   const u = (db.users || []).find(x => x.id === userId || x.authUid === userId);
   if(!u) return;
 
-  const isSelf = u.id === state.user.id || u.authUid === state.user.authUid;
+  const isSelf = u.id === state.user.id || (u.authUid && u.authUid === state.user.authUid);
   const isSuper = state.user.role === 'superadmin';
-  const canEditRole = isSuper && !isSelf;
+  const targetIsSuper = typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : (u.role === 'superadmin');
+  const canEditRole = isSuper && !isSelf && !targetIsSuper;
 
   const userPerms = (u.permissions && Array.isArray(u.permissions))
     ? u.permissions
@@ -983,11 +1015,17 @@ async function saveEditedUser(userId){
   const isSelf = userId === state.user.id || userId === state.user.authUid;
   const u = (db.users || []).find(x => x.id === userId || x.authUid === userId);
   if(u){
+    const targetIsSuper = typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : (u.role === 'superadmin');
     u.name = name;
     u.username = username;
     u.phone = phone;
     u.email = email;
-    if(roleSelect && !roleSelect.disabled && state.user.role === 'superadmin'){
+    if(targetIsSuper){
+      u.role = 'superadmin';
+      u.active = true;
+      u.locked = false;
+      u.deleted = false;
+    } else if(roleSelect && !roleSelect.disabled && state.user.role === 'superadmin'){
       u.role = roleSelect.value;
     }
 
@@ -1066,7 +1104,10 @@ function canEditUser(targetUser){
 function canLockUser(targetUser){
   const me = state.user;
   if(!me || !targetUser) return false;
-  if(targetUser.id === me.id) return false;
+  if(targetUser.id === me.id || (me.authUid && targetUser.authUid === me.authUid)) return false;
+  if(typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(targetUser) : targetUser.role === 'superadmin'){
+    return false;
+  }
   if(me.role === 'superadmin') return true;
   if(me.role === 'admin'){
     if(targetUser.role === 'admin' || targetUser.role === 'superadmin') return false;
@@ -1080,7 +1121,10 @@ function canDeleteUser(targetUser){
   const me = state.user;
   if(!me || !targetUser) return false;
   if(me.role !== 'superadmin') return false;
-  if(targetUser.id === me.id) return false;
+  if(targetUser.id === me.id || (me.authUid && targetUser.authUid === me.authUid)) return false;
+  if(typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(targetUser) : targetUser.role === 'superadmin'){
+    return false;
+  }
   return true;
 }
 
@@ -1269,7 +1313,7 @@ async function confirmResetPassword(userId){
   if(n !== c){ toast('මුරපද දෙක සමාන නැත','err'); return; }
 
   const db = window.DB || {};
-  const targetUser = (db.users || []).find(u => u.id === userId);
+  const targetUser = (db.users || []).find(u => u.id === userId || u.authUid === userId);
   if(!targetUser) return;
 
   // Hash password (using Security helper)
@@ -1365,13 +1409,10 @@ function openLockUserModal(userId){
     return;
   }
 
-  // Security: Cannot lock the last superadmin
-  if(u.role === 'superadmin'){
-    const activeSupers = (db.users || []).filter(x => x.role === 'superadmin' && !x.locked && x.active && !x.deleted);
-    if(activeSupers.length <= 1){
-      toast('පද්ධතියේ සිටින එකම Super Admin අගුළු දැමිය නොහැක', 'err');
-      return;
-    }
+  // Security: Super Admin can NEVER be locked
+  if(typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : u.role === 'superadmin'){
+    toast('👑 Super Admin ගිණුම අගුළු දැමිය නොහැක', 'err');
+    return;
   }
 
   const defaultMsg = 'Shift එක නිවැරදිව කර නැත. Admin එක්ක කතා කරන්න.';
@@ -1430,8 +1471,12 @@ function setLockTemplate(txt){
 async function submitLockUser(userId){
   const msg = $('#lockUserMsg')?.value.trim() || 'Shift එක නිවැරදිව කර නැත. Admin එක්ක කතා කරන්න.';
   const db = window.DB || {};
-  const u = (db.users || []).find(x => x.id === userId);
+  const u = (db.users || []).find(x => x.id === userId || x.authUid === userId);
   if(!u) return;
+  if(typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : u.role === 'superadmin'){
+    toast('👑 Super Admin ගිණුම අගුළු දැමිය නොහැක', 'err');
+    return;
+  }
 
   const lockerName = state.user ? `${state.user.name} (${ROLE_EN[state.user.role] || state.user.role})` : 'පරිපාලක (Admin)';
   const nowIso = new Date().toISOString();
@@ -1488,7 +1533,7 @@ async function unlockUser(userId){
 
 async function toggleUserLock(userId){
   const db = window.DB || {};
-  const u = (db.users || []).find(x => x.id === userId);
+  const u = (db.users || []).find(x => x.id === userId || x.authUid === userId);
   if(!u) return;
 
   if(u.locked || !u.active){
@@ -1499,14 +1544,15 @@ async function toggleUserLock(userId){
 }
 
 /* =========================================================
-   DELETE USER (SUPERADMIN ONLY)
+   DELETE USER (SUPERADMIN ONLY - NEVER SUPERADMIN TARGET)
    ========================================================= */
 function deleteUser(userId){
-  if(state.user.role !== 'superadmin'){
+  if(state.user?.role !== 'superadmin'){
     toast('පරිශීලකයන් මැකීමට අවසර ඇත්තේ Super Admin ට පමණි', 'err');
     return;
   }
-  if(userId === state.user.id || userId === state.user.authUid){
+  const myUid = state.user.authUid || state.user.id;
+  if(userId === state.user.id || userId === myUid){
     toast('ඔබට ඔබගේම ගිණුම මැකිය නොහැක', 'err');
     return;
   }
@@ -1515,12 +1561,9 @@ function deleteUser(userId){
   const u = (db.users || []).find(x => x.id === userId || x.authUid === userId);
   if(!u) return;
 
-  if(u.role === 'superadmin'){
-    const superCount = (db.users || []).filter(x => x.role === 'superadmin' && !x.deleted).length;
-    if(superCount <= 1){
-      toast('අවසාන Super Admin මැකිය නොහැක', 'err');
-      return;
-    }
+  if(typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : u.role === 'superadmin'){
+    toast('👑 Super Admin ගිණුම කිසිසේත්ම මැකිය නොහැක! (Super Admin cannot be deleted)', 'err');
+    return;
   }
 
   openModal('⚠️ පරිශීලකයා මකා දැමීම තහවුරු කරන්න', 'Confirm User Deletion',
@@ -1529,31 +1572,74 @@ function deleteUser(userId){
      <b style="font-size:15px;display:block;margin-bottom:6px">${esc(u.name)} (${esc(u.username)})</b>
      <p style="color:var(--muted);font-size:12.5px;line-height:1.6">
        මෙම පරිශීලකයාගේ පෙර දත්ත සහ විකුණුම් වාර්තා ඉතිහාසය පද්ධතියේ සුරැකෙනු ඇත.<br>
-       නමුත් ඔහුට නැවත පද්ධතියට පිවිසීමට නොහැකි වනු ඇත.<br>
+       පරිශීලක ගිණුම Firebase Authentication සහ Firestore වෙතින් සම්පූර්ණයෙන්ම ඉවත් කෙරේ.<br>
        ස්ථිරවම මකන්නද?
      </p>
    </div>`,
   `<button class="btn" onclick="closeModal()">අවලංගු</button>
-   <button class="btn btn-red" onclick="confirmDeleteUser('${u.authUid || u.id}')">🗑️ ඔව්, මකන්න</button>`,
+   <button class="btn btn-red" id="confirmDeleteUserBtn" onclick="confirmDeleteUser('${u.authUid || u.id}')">🗑️ ඔව්, මකන්න</button>`,
   false);
 }
 
 async function confirmDeleteUser(userId){
-  const db = window.DB || {};
-  const u = (db.users || []).find(x => x.id === userId || x.authUid === userId);
-  if(u){
-    u.deleted = true;
-    u.active = false;
-    const uid = u.authUid || u.id;
-    if(window.FB && window.FB.fbUpdate){
-      await window.FB.fbUpdate(window.FB.COL.users, uid, { deleted: true, active: false });
-    }
-    if(typeof saveDB === 'function') saveDB();
+  if(state.user?.role !== 'superadmin'){
+    toast('පරිශීලකයන් මැකීමට අවසර ඇත්තේ Super Admin ට පමණි', 'err');
+    return;
+  }
+  const myUid = state.user.authUid || state.user.id;
+  if(userId === state.user.id || userId === myUid){
+    toast('ඔබට ඔබගේම ගිණුම මැකිය නොහැක', 'err');
+    return;
   }
 
-  closeModal();
-  toast('පරිශීලකයා සාර්ථකව ඉවත් කළා ✅');
-  render();
+  const db = window.DB || {};
+  const u = (db.users || []).find(x => x.id === userId || x.authUid === userId);
+  if(u && (typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : u.role === 'superadmin')){
+    toast('👑 Super Admin ගිණුම කිසිසේත්ම මැකිය නොහැක!', 'err');
+    closeModal();
+    return;
+  }
+
+  const btn = document.getElementById('confirmDeleteUserBtn');
+  if(btn){
+    btn.disabled = true;
+    btn.textContent = '⏳ ඉවත් කරමින්...';
+  }
+
+  try {
+    if(window.FB && typeof window.FB.deleteUserCompletely === 'function'){
+      const res = await window.FB.deleteUserCompletely(u || userId);
+      if(!res.ok){
+        toast(res.error || 'පරිශීලකයා ඉවත් කිරීම අසාර්ථක විය', 'err');
+        return;
+      }
+      closeModal();
+      if(res.authDeleted){
+        toast('පරිශීලකයා පද්ධතියෙන් සහ Firebase Auth වෙතින් සම්පූර්ණයෙන්ම ඉවත් කළා ✅');
+      } else {
+        toast('පරිශීලකයා පද්ධතියෙන් ඉවත් කළා ✅ (Firebase Auth ඉවත් කිරීමට Admin API / Console අවශ්‍යයි)', 'warn');
+      }
+      render();
+      return;
+    }
+
+    if(u){
+      const uid = u.authUid || u.id;
+      if(window.FB && window.FB.fbDelete){
+        await window.FB.fbDelete(window.FB.COL.users, uid);
+      }
+      db.users = (db.users || []).filter(x => x.id !== uid && x.authUid !== uid);
+      if(typeof saveDB === 'function') saveDB(true);
+    }
+    closeModal();
+    toast('පරිශීලකයා සාර්ථකව ඉවත් කළා ✅');
+    render();
+  } finally {
+    if(btn){
+      btn.disabled = false;
+      btn.textContent = '🗑️ ඔව්, මකන්න';
+    }
+  }
 }
 
 /* =========================================================

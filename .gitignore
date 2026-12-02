@@ -1,3 +1,7 @@
 Vehicalshop/
 .DS_Store
 Thumbs.db
+serviceAccountKey.json
+*.service-account*.json
+.env
+.env.*

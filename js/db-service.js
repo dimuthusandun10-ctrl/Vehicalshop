@@ -200,6 +200,15 @@ Object.assign(DB, {
       return;
     }
 
+    // Ensure Firebase Auth session is initialized before querying Firestore
+    if(window.FB && typeof window.FB.ensureFirebaseAuth === 'function'){
+      const fbUser = await window.FB.ensureFirebaseAuth();
+      if(!fbUser){
+        console.log('ℹ️ Firebase Auth not active — skipping remote sync, local cache is active');
+        return;
+      }
+    }
+
     // Try fetching live data from Firebase (strictly filtered by shopId)
     if(window.FB && (!window.FB.isPermissionDenied || !window.FB.isPermissionDenied())){
       try {
@@ -624,6 +633,9 @@ function startPageListeners(page){
   const shopId = (typeof currentShopId === 'function') ? currentShopId() : null;
   if(!shopId || !window.FB || (window.FB.isPermissionDenied && window.FB.isPermissionDenied())) return;
 
+  const fbAuth = window.FB.getAuth ? window.FB.getAuth() : null;
+  if(!fbAuth || !fbAuth.currentUser) return;
+
   const mods = window.FB._getModules ? window.FB._getModules() : null;
   const fsDb = window.FB._getDb ? window.FB._getDb() : null;
   if(!mods?.fsMod || !fsDb) return;
@@ -700,6 +712,12 @@ function startPageListeners(page){
         DB.shops = Array.from(shopMap.values());
         DB.persistLocal();
         rerenderIfActive();
+      }
+    }, err => {
+      if(err && (err.code === 'permission-denied' || err.message?.includes('permission'))){
+        console.warn('ℹ️ Firestore rules sync pending on shops. Using local cache.');
+      } else {
+        console.warn('Shop listener error on shops:', err);
       }
     });
   } catch(e){}

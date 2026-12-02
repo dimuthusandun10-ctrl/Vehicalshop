@@ -2,6 +2,39 @@
    js/auth.js - Authentication & Role Access Control
    ========================================================= */
 
+/* =========================================================
+   PROTECTED SUPER ADMIN IDENTIFIER HELPERS
+   ========================================================= */
+const PROTECTED_SUPERADMIN_EMAILS = [
+  'info.dimuthudishan2002@gmail.com',
+  'dimuthusandun10@gmail.com',
+  'superadmin@autoparts.local',
+  'superadmin@autoparts.lk'
+];
+
+function isProtectedSuperAdmin(userOrIdentifier){
+  if(!userOrIdentifier) return false;
+  if(typeof userOrIdentifier === 'string'){
+    const s = userOrIdentifier.trim().toLowerCase();
+    return (
+      s === 'superadmin' ||
+      s === 'dimuthu' ||
+      PROTECTED_SUPERADMIN_EMAILS.includes(s)
+    );
+  }
+  const role = String(userOrIdentifier.role || '').trim().toLowerCase();
+  const username = String(userOrIdentifier.username || '').trim().toLowerCase();
+  const email = String(userOrIdentifier.email || '').trim().toLowerCase();
+  const authEmail = String(userOrIdentifier.authEmail || '').trim().toLowerCase();
+  return (
+    role === 'superadmin' ||
+    username === 'superadmin' ||
+    PROTECTED_SUPERADMIN_EMAILS.includes(email) ||
+    PROTECTED_SUPERADMIN_EMAILS.includes(authEmail)
+  );
+}
+window.isProtectedSuperAdmin = isProtectedSuperAdmin;
+
 /* Immediately export hoisted functions to window */
 window.quick = quick;
 window.doLogin = doLogin;
@@ -320,10 +353,12 @@ async function doLogin(){
     sessionStorage.setItem('pos.authToken', token);
     const resolvedAuthEmail = credential.user.email || email;
     sessionStorage.setItem('pos.authEmail', resolvedAuthEmail);
+    try { localStorage.setItem('pos.authEmail', resolvedAuthEmail); } catch(_){}
     if(window.Security && typeof window.Security.hashPassword === 'function'){
       try {
         const passHash = await window.Security.hashPassword(p);
         sessionStorage.setItem('pos.unlockPasswordHash', passHash);
+        try { localStorage.setItem('pos.unlockPasswordHash', passHash); } catch(_){}
       } catch(_){}
     }
 
@@ -334,9 +369,9 @@ async function doLogin(){
 
     const isSuper = isSuperAdminIdentifier(normalized) || isSuperAdminIdentifier(email) || (localUser && localUser.role === 'superadmin');
 
-    // 6. Locate User Document (by Firebase Auth UID)
-    let user = (db.users || []).find(x => x.id === authUid || x.authUid === authUid);
-    if(!user && window.FB && typeof window.FB.fbGetDirect === 'function'){
+    // 6. Locate User Document (prefer live Firestore doc so deleted/locked status is always fresh)
+    let user = null;
+    if(window.FB && typeof window.FB.fbGetDirect === 'function'){
       try {
         user = await window.FB.fbGetDirect('users', authUid);
       } catch(e){}
@@ -345,6 +380,9 @@ async function doLogin(){
       try {
         user = await window.FB.fbGet('users', authUid);
       } catch(e){}
+    }
+    if(!user){
+      user = (db.users || []).find(x => x.id === authUid || x.authUid === authUid) || null;
     }
     if(!user && localUser && (localUser.authUid === authUid || localUser.id === authUid)){
       user = { ...localUser, id: authUid, authUid: authUid, email: email };
@@ -364,6 +402,7 @@ async function doLogin(){
           shopId: null,
           active: true,
           locked: false,
+          deleted: false,
           permissions: [
             'billing', 'dashboard', 'pos', 'inventory', 'customers', 'lowstock',
             'grn', 'returns', 'serial-search', 'shifts', 'reports', 'shops',
@@ -381,14 +420,39 @@ async function doLogin(){
         if(window.FB && typeof window.FB.signOut === 'function'){
           await window.FB.signOut();
         }
+        sessionStorage.removeItem('pos.authToken');
         throw new Error('පද්ධතියේ සක්‍රීය කාර්ය මණ්ඩල පැතිකඩක් හමු නොවීය. කරුණාකර ප්‍රධාන පරිපාලක අමතන්න. (No active staff profile found for this account)');
       }
     }
 
+    // 7b. Reject deleted, inactive, or locked non-superadmin users (never auto-reactivate)
+    const isEffectiveSuper = isSuper || isProtectedSuperAdmin(user) || isProtectedSuperAdmin(email);
+    if(!isEffectiveSuper){
+      if(user.deleted === true){
+        if(window.FB && typeof window.FB.signOut === 'function') await window.FB.signOut();
+        sessionStorage.removeItem('pos.authToken');
+        throw new Error('මෙම පරිශීලක ගිණුම පද්ධතියෙන් ඉවත් කර ඇත (Account deleted)');
+      }
+      if(user.locked === true){
+        if(window.FB && typeof window.FB.signOut === 'function') await window.FB.signOut();
+        sessionStorage.removeItem('pos.authToken');
+        showLockedAccountModal(user);
+        throw new Error('🔒 ගිණුම අගුළු දමා ඇත (Account Locked)');
+      }
+      if(user.active === false){
+        if(window.FB && typeof window.FB.signOut === 'function') await window.FB.signOut();
+        sessionStorage.removeItem('pos.authToken');
+        throw new Error('⚠️ මෙම ගිණුම අක්‍රීය කර ඇත (Account Inactive)');
+      }
+    }
+
     // ⭐ Strict Super Admin Enforcement:
-    if(isSuper || user.role === 'superadmin' || email === 'info.dimuthudishan2002@gmail.com'){
+    if(isEffectiveSuper){
       user.role = 'superadmin';
       user.shopId = null;
+      user.active = true;
+      user.locked = false;
+      user.deleted = false;
       user.permissions = [
         'billing', 'dashboard', 'pos', 'inventory', 'customers', 'lowstock',
         'grn', 'returns', 'serial-search', 'shifts', 'reports', 'shops',
@@ -414,6 +478,7 @@ async function doLogin(){
           shopId: user.shopId,
           active: true,
           locked: false,
+          deleted: false,
           permissions: user.permissions,
           updatedAt: new Date().toISOString()
         });
@@ -688,6 +753,7 @@ function performLogout(){
     sessionStorage.removeItem('pos.hiddenAt');
     localStorage.removeItem('pos.currentUser');
     localStorage.removeItem('pos.currentPage');
+    localStorage.removeItem('pos.authEmail');
     localStorage.removeItem('pos.unlockPasswordHash');
     localStorage.removeItem('pos.screenLocked');
     localStorage.removeItem('pos.hiddenAt');
@@ -945,10 +1011,6 @@ async function restoreSession(){
     if(typeof updateClock === 'function') updateClock();
     if(typeof updateShiftIndicator === 'function') updateShiftIndicator();
 
-    if(typeof window.startPageListeners === 'function'){
-      window.startPageListeners(targetPage);
-    }
-
     // Start 5-minute inactivity idle detection
     if(typeof initIdleTimer === 'function'){
       initIdleTimer();
@@ -964,9 +1026,38 @@ async function restoreSession(){
       lockScreen();
     }
 
-    if(window.Offline && typeof window.Offline.sync === 'function'){
-      setTimeout(() => window.Offline.sync(), 1500);
-    }
+    // Wait for Firebase Auth persistence before attaching Firestore snapshot listeners or syncing
+    (async () => {
+      try {
+        if(typeof navigator !== 'undefined' && !navigator.onLine) return;
+        if(!window.FB || typeof window.FB.ensureFirebaseAuth !== 'function') return;
+        const fbUser = await window.FB.ensureFirebaseAuth();
+        if(fbUser){
+          if(typeof window.FB.resetPermissionDenied === 'function'){
+            window.FB.resetPermissionDenied();
+          }
+          if(fbUser.email){
+            try {
+              sessionStorage.setItem('pos.authEmail', fbUser.email);
+              localStorage.setItem('pos.authEmail', fbUser.email);
+            } catch(_){}
+          }
+          if(typeof window.startPageListeners === 'function'){
+            window.startPageListeners(state.page || targetPage);
+          }
+          if(window.Offline && typeof window.Offline.sync === 'function'){
+            setTimeout(() => window.Offline.sync(), 1000);
+          }
+        } else {
+          // Firebase Auth session not restored yet: do NOT fire unauthenticated snapshot listeners
+          if(!_isScreenLocked){
+            lockScreen();
+          }
+        }
+      } catch(syncAuthErr){
+        console.warn('Session Firebase auth check notice:', syncAuthErr);
+      }
+    })();
 
     return true;
   } catch(err){
@@ -1221,58 +1312,77 @@ async function unlockScreen(){
       }
     }
 
-    // 4. Verify or restore Firebase Auth session across candidate emails
+    const dbUser = window.DB?.users
+      ? window.DB.users.find(u => u.id === user.id || u.username === user.username || u.email === user.email)
+      : null;
+    const hasLocalHash = Boolean(storedHash || user.password || dbUser?.password);
+
+    // 4. Verify or restore Firebase Auth session using known account email (avoid multi-email 400 spam)
+    let authRestored = false;
     if(window.FB && (typeof navigator === 'undefined' || navigator.onLine)){
       try {
-        if(typeof window.FB.initFirebase === 'function'){
+        if(typeof window.FB.ensureFirebaseAuth === 'function'){
+          await window.FB.ensureFirebaseAuth();
+        } else if(typeof window.FB.initFirebase === 'function'){
           await window.FB.initFirebase();
         }
         const authMod = (typeof window.FB.getAuthModule === 'function') ? window.FB.getAuthModule() : null;
         const auth = (typeof window.FB.getAuth === 'function') ? window.FB.getAuth() : null;
+        authRestored = Boolean(auth && auth.currentUser);
 
-        if(auth && authMod && (!isValid || !auth.currentUser)){
-          const candidateEmails = [
+        // Skip network sign-in attempts if local hash already failed AND Firebase Auth is already signed in
+        const shouldAttemptSignIn = auth && authMod && (
+          (!auth.currentUser && isValid) ||
+          (!isValid && (!hasLocalHash || !auth.currentUser))
+        );
+
+        if(shouldAttemptSignIn){
+          const fallbackEmail = (user.role === 'superadmin')
+            ? (user.username === 'dimuthusandun10@gmail.com' ? 'dimuthusandun10@gmail.com' : 'info.dimuthudishan2002@gmail.com')
+            : (user.username ? `${user.username.toLowerCase()}@autoparts.local` : null);
+
+          const knownEmails = [
             auth.currentUser?.email,
             sessionStorage.getItem('pos.authEmail'),
+            localStorage.getItem('pos.authEmail'),
             user.authEmail,
-            user.email,
-            (user.role === 'superadmin' ? 'info.dimuthudishan2002@gmail.com' : null),
-            (user.role === 'superadmin' ? 'dimuthusandun10@gmail.com' : null),
-            (user.role === 'superadmin' ? 'superadmin@autoparts.local' : null),
-            (user.role === 'superadmin' ? 'superadmin@autoparts.lk' : null),
-            (user.role === 'admin' ? 'admin@autoparts.lk' : null),
-            (user.role === 'admin' ? 'admin@autoparts.local' : null),
-            (user.role === 'cashier' ? 'cashier@autoparts.lk' : null),
-            (user.role === 'cashier' ? 'cashier@autoparts.local' : null),
-            (user.username ? `${user.username.toLowerCase()}@autoparts.local` : null),
-            (user.username ? `${user.username.toLowerCase()}@autoparts.lk` : null)
+            user.email
           ].filter(Boolean);
 
-          const uniqueEmails = [...new Set(candidateEmails)];
+          const candidateList = knownEmails.length > 0 ? knownEmails : (fallbackEmail ? [fallbackEmail] : []);
+          const uniqueEmails = [...new Set(candidateList.map(e => String(e).trim().toLowerCase()))];
+          // When local password check already failed, probe at most the primary known email to limit 400s
+          const emailsToTry = (!isValid && hasLocalHash) ? uniqueEmails.slice(0, 1) : uniqueEmails.slice(0, 2);
 
-          for(const em of uniqueEmails){
+          for(const em of emailsToTry){
             try {
               await authMod.signInWithEmailAndPassword(auth, em, entered);
+              authRestored = true;
               sessionStorage.setItem('pos.authEmail', em);
+              try { localStorage.setItem('pos.authEmail', em); } catch(_){}
               if(window.FB && typeof window.FB.resetPermissionDenied === 'function'){
                 window.FB.resetPermissionDenied();
               }
               if(!isValid){
                 isValid = true;
-                // Save verified hash for instant future unlocks
-                if(window.Security && typeof window.Security.hashPassword === 'function'){
-                  try {
-                    const newHash = await window.Security.hashPassword(entered);
-                    sessionStorage.setItem('pos.unlockPasswordHash', newHash);
-                    localStorage.setItem('pos.unlockPasswordHash', newHash);
-                    user.password = newHash;
-                    user.email = em;
-                  } catch(_){}
-                }
+              }
+              // Sync local unlock hash with verified password
+              if(window.Security && typeof window.Security.hashPassword === 'function'){
+                try {
+                  const newHash = await window.Security.hashPassword(entered);
+                  sessionStorage.setItem('pos.unlockPasswordHash', newHash);
+                  localStorage.setItem('pos.unlockPasswordHash', newHash);
+                  user.password = newHash;
+                  user.email = user.email || em;
+                  user.authEmail = em;
+                } catch(_){}
               }
               break;
             } catch(fbAuthErr){
-              // continue to next candidate email
+              // stop probing if rate-limited or network failed
+              if(fbAuthErr && (fbAuthErr.code === 'auth/too-many-requests' || fbAuthErr.code === 'auth/network-request-failed')){
+                break;
+              }
             }
           }
         }
@@ -1293,7 +1403,30 @@ async function unlockScreen(){
       if(overlay) overlay.remove();
 
       resetIdleTimer();
-      if(typeof toast === 'function'){
+
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+      const curFbUser = window.FB?.getAuth ? window.FB.getAuth()?.currentUser : null;
+      if(isOnline && (authRestored || curFbUser)){
+        if(window.FB && typeof window.FB.resetPermissionDenied === 'function'){
+          window.FB.resetPermissionDenied();
+        }
+        if(typeof window.startPageListeners === 'function'){
+          window.startPageListeners(window.state?.page || 'billing');
+        }
+        if(window.DB && typeof window.DB.loadAll === 'function'){
+          window.DB.loadAll(true).catch(() => {});
+        }
+        if(window.Offline && typeof window.Offline.sync === 'function'){
+          setTimeout(() => window.Offline.sync(), 800);
+        }
+        if(typeof toast === 'function'){
+          toast('🔓 පද්ධතිය සාර්ථකව අගුළු හරින ලදී (System Unlocked)', 'ok');
+        }
+      } else if(isOnline && window.FB && !curFbUser){
+        if(typeof toast === 'function'){
+          toast('🔓 අගුළු හරින ලදී — Cloud sync සඳහා කරුණාකර Switch User මගින් නැවත පිවිසෙන්න.', 'warn');
+        }
+      } else if(typeof toast === 'function'){
         toast('🔓 පද්ධතිය සාර්ථකව අගුළු හරින ලදී (System Unlocked)', 'ok');
       }
     } else {

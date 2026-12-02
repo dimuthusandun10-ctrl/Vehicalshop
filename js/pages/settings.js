@@ -91,19 +91,23 @@ function pgSettings(){
     </div>`;
     })()) : ''}
 
-    ${tab==='users' ? `
+    ${tab==='users' ? (() => {
+      const visibleUsers = (db.users || []).filter(u => !u.deleted);
+      return `
     <div style="margin-top:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-        <b>පද්ධති පරිශීලක ලැයිස්තුව (${db.users?.length || 0})</b>
+        <b>පද්ධති පරිශීලක ලැයිස්තුව (${visibleUsers.length})</b>
         <button class="btn btn-primary btn-sm" onclick="editUser()">+ නව පරිශීලකයෙක්</button>
       </div>
       <div class="tbl-wrap">
       <table class="users-table">
         <thead><tr><th>නම</th><th>පරිශීලක නාමය</th><th>තනතුර</th><th>තත්ත්වය</th><th></th></tr></thead>
         <tbody>
-        ${(db.users||[]).map(u=>{
+        ${visibleUsers.map(u=>{
           const uidVal = u.authUid || u.id;
           const curUid = state.user ? (state.user.authUid || state.user.id) : '';
+          const isProtectedSuper = typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : (u.role === 'superadmin');
+          const canDelRow = state.user?.role === 'superadmin' && uidVal !== curUid && !isProtectedSuper;
           return `<tr>
           <td data-label="නම"><b>${esc(u.name)}</b></td>
           <td data-label="පරිශීලක නාමය"><code>${esc(u.username)}</code></td>
@@ -111,13 +115,14 @@ function pgSettings(){
           <td data-label="තත්ත්වය"><span class="pill ${u.active?'ok':'bad'}">${u.active?'ක්‍රියාකාරී':'අක්‍රිය'}</span></td>
           <td data-label="" style="white-space:nowrap">
             <button class="btn btn-sm" onclick="editUser('${uidVal}')">✏️</button>
-            ${uidVal!==curUid?`<button class="btn btn-sm btn-red" onclick="delUser('${uidVal}')">🗑️</button>`:''}
+            ${canDelRow ? `<button class="btn btn-sm btn-red" onclick="delUser('${uidVal}')">🗑️</button>` : ''}
           </td></tr>`;
         }).join('')}
         </tbody>
       </table>
       </div>
-    </div>` : ''}
+    </div>`;
+    })() : ''}
 
     ${tab==='backup' ? (() => {
       const lastBackupIso = localStorage.getItem('pos.lastBackup');
@@ -762,11 +767,20 @@ async function saveUser(id){
     if(id){
       const u = db.users.find(x => x.id === id || x.authUid === id);
       if(u){
+        const isProtectedSuper = typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : (u.role === 'superadmin');
         let finalPass = u.password;
         if(password && password !== u.password){
           finalPass = window.Security ? await window.Security.hashPassword(password) : password;
         }
-        Object.assign(u, { name, username, password: finalPass, role, active: Boolean(active) });
+        Object.assign(u, {
+          name,
+          username,
+          password: finalPass,
+          role: isProtectedSuper ? 'superadmin' : role,
+          active: isProtectedSuper ? true : Boolean(active),
+          locked: isProtectedSuper ? false : Boolean(u.locked),
+          deleted: isProtectedSuper ? false : Boolean(u.deleted)
+        });
         if(!u.shopId && targetShopId) u.shopId = targetShopId;
         if(!u.permissions) u.permissions = perms;
         const uid = u.authUid || u.id;
@@ -822,22 +836,47 @@ async function saveUser(id){
 }
 
 async function delUser(id){
+  if(state.user?.role !== 'superadmin'){
+    toast('පරිශීලකයන් මැකීමට අවසර ඇත්තේ Super Admin ට පමණි', 'err');
+    return;
+  }
+
   const db = window.DB || {};
   const target = (db.users || []).find(x => x.id === id || x.authUid === id);
-  const targetName = target ? `${target.name || ''} (@${target.username || ''})` : id;
-  if(!confirm(`මෙම පරිශීලකයා (${targetName}) පද්ධතියෙන් සහ Cloud එකෙන් සම්පූර්ණයෙන්ම ඉවත් කිරීමට අවශ්‍ය බව සහතිකද?`)) return;
-
+  const curUid = state.user ? (state.user.authUid || state.user.id) : '';
   const targetId = target ? (target.authUid || target.id) : id;
+
+  if(targetId === curUid || id === state.user?.id){
+    toast('ඔබට ඔබගේම ගිණුම මැකිය නොහැක', 'err');
+    return;
+  }
+  if(target && (typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(target) : target.role === 'superadmin')){
+    toast('👑 Super Admin ගිණුම කිසිසේත්ම මැකිය නොහැක! (Super Admin cannot be deleted)', 'err');
+    return;
+  }
+
+  const targetName = target ? `${target.name || ''} (@${target.username || ''})` : id;
+  if(!confirm(`මෙම පරිශීලකයා (${targetName}) පද්ධතියෙන්, Firestore සහ Firebase Authentication වෙතින් සම්පූර්ණයෙන්ම ඉවත් කිරීමට අවශ්‍ය බව සහතිකද?`)) return;
+
+  if(window.FB && typeof window.FB.deleteUserCompletely === 'function'){
+    const res = await window.FB.deleteUserCompletely(target || id);
+    if(!res.ok){
+      toast(res.error || 'පරිශීලකයා ඉවත් කිරීම අසාර්ථක විය', 'err');
+      return;
+    }
+    render();
+    if(res.authDeleted){
+      toast('පරිශීලකයා පද්ධතියෙන් සහ Firebase Auth වෙතින් සම්පූර්ණයෙන්ම ඉවත් කළා ✅');
+    } else {
+      toast('පරිශීලකයා පද්ධතියෙන් ඉවත් කළා ✅ (Firebase Auth ඉවත් කිරීමට Admin API / Console අවශ්‍යයි)', 'warn');
+    }
+    return;
+  }
+
   const username = target?.username;
   const secondaryId = (target && target.id !== targetId) ? target.id : null;
-
-  if(target){
-    target.deleted = true;
-    target.active = false;
-  }
   db.users = (db.users || []).filter(x => x.id !== id && x.authUid !== id && (!username || x.username !== username));
 
-  // 1. Delete from Firestore cloud
   if(window.FB && window.FB.fbDelete){
     try { await window.FB.fbDelete(window.FB.COL.users, targetId); } catch(e){ console.warn('User cloud delete error:', e); }
     if(secondaryId){
@@ -847,25 +886,6 @@ async function delUser(id){
       try { await window.FB.fbDelete(window.FB.COL.users, username); } catch(_){}
     }
   }
-
-  // 2. Purge from offline sync queue so they are not re-added
-  try {
-    const rawQ = localStorage.getItem('pos.syncQueue');
-    if(rawQ){
-      const parsed = JSON.parse(rawQ);
-      if(Array.isArray(parsed)){
-        localStorage.setItem('pos.syncQueue', JSON.stringify(
-          parsed.filter(q => !(q.collection === 'users' && (q.docId === targetId || q.docId === id || (q.data && (q.data.id === id || q.data.authUid === id)))))
-        ));
-      }
-    }
-    if(window.Offline && Array.isArray(window.Offline.queue)){
-      window.Offline.queue = window.Offline.queue.filter(q =>
-        !(q.collection === 'users' && (q.docId === targetId || q.docId === id || (q.data && (q.data.id === id || q.data.authUid === id))))
-      );
-      if(typeof window.Offline.persist === 'function') window.Offline.persist();
-    }
-  } catch(_){}
 
   if(typeof saveDB === 'function') saveDB(true);
   if(window.DB && typeof window.DB._persistLocalNow === 'function') window.DB._persistLocalNow();

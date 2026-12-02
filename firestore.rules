@@ -73,6 +73,19 @@ service cloud.firestore {
     // ═══════════════════════════════════════════════
     // 2. USERS COLLECTION
     // ═══════════════════════════════════════════════
+
+    function isProtectedSuperDoc(data) {
+      return data != null && (
+        ('role' in data && data.role == 'superadmin') ||
+        ('username' in data && data.username == 'superadmin') ||
+        ('email' in data && data.email in [
+          'info.dimuthudishan2002@gmail.com',
+          'dimuthusandun10@gmail.com',
+          'superadmin@autoparts.local',
+          'superadmin@autoparts.lk'
+        ])
+      );
+    }
     
     match /users/{uid} {
       // Read: Any authenticated user
@@ -86,14 +99,22 @@ service cloud.firestore {
       );
       
       // Update: Superadmin, Admin, or self profile update
+      // Strictly protect Super Admin accounts from deletion, deactivation, locking, or demotion
       allow update: if isSignedIn() && (
         isSuper() ||
-        isAdmin() ||
+        (isAdmin() && !isProtectedSuperDoc(resource.data)) ||
         request.auth.uid == uid
+      ) && (
+        !isProtectedSuperDoc(resource.data) || (
+          request.resource.data.role == 'superadmin' &&
+          (!('deleted' in request.resource.data) || request.resource.data.deleted == false) &&
+          (!('active' in request.resource.data) || request.resource.data.active == true) &&
+          (!('locked' in request.resource.data) || request.resource.data.locked == false)
+        )
       );
       
-      // Delete: Superadmin or Admin
-      allow delete: if isSuper() || isAdmin();
+      // Delete: Superadmin only, and NEVER allow deleting any Super Admin document
+      allow delete: if isSuper() && !isProtectedSuperDoc(resource.data);
     }
 
     // ═══════════════════════════════════════════════

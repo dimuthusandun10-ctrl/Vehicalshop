@@ -2,7 +2,7 @@
    service-worker.js - PWA Offline App Shell & Runtime Cache
    ========================================================= */
 
-const CACHE_VERSION = 'v2.8.5';
+const CACHE_VERSION = 'v2.8.6';
 const CACHE_NAME = 'autoparts-pos-' + CACHE_VERSION;
 const RUNTIME_CACHE = 'autoparts-runtime-' + CACHE_VERSION;
 
@@ -63,6 +63,8 @@ const APP_SHELL = [
   '/js/date-picker.js',
   '/js/router.js',
   '/js/app.js',
+  '/js/database-audit.js',
+  '/js/security-test.js',
   '/js/loader.js',
   '/js/jsbarcode.min.js',
   '/js/zxing.min.js',
@@ -91,6 +93,8 @@ const APP_SHELL = [
   '/js/pages/scrap.js',
 
   // Icons
+  '/icons/icon-16x16.png',
+  '/icons/icon-32x32.png',
   '/icons/icon-72x72.png',
   '/icons/icon-96x96.png',
   '/icons/icon-128x128.png',
@@ -194,21 +198,34 @@ self.addEventListener('fetch', event => {
     }).catch(() => {});
   };
 
+  const networkErrorResponse = () => (
+    typeof Response.error === 'function'
+      ? Response.error()
+      : new Response('', { status: 503, statusText: 'Service Unavailable' })
+  );
+
   // Network-first for HTML document navigation (always get fresh version if online)
   if (req.destination === 'document' || req.mode === 'navigate') {
-    event.respondWith(
-      fetch(req, { cache: 'no-cache' })
-        .then(response => {
-          if (response && response.status === 200) {
-            safePut(req, response.clone());
-          }
-          return response;
-        })
-        .catch(() => {
-          return caches.match(req)
-            .then(cached => cached || caches.match('/index.html') || caches.match('index.html') || caches.match('/'));
-        })
-    );
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(req, { cache: 'no-cache' });
+        if (response && response.status === 200) {
+          safePut(req, response.clone());
+        }
+        if (response) return response;
+      } catch (_) {}
+
+      const fallback =
+        (await caches.match(req)) ||
+        (await caches.match('/index.html')) ||
+        (await caches.match('index.html')) ||
+        (await caches.match('/'));
+      return fallback || new Response('Offline', {
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
+    })());
     return;
   }
 
@@ -217,55 +234,57 @@ self.addEventListener('fetch', event => {
     const hasVersionQuery = url.searchParams.has('v') || url.searchParams.has('ts') || url.searchParams.has('_t') || url.searchParams.has('_chk');
 
     if (hasVersionQuery) {
-      event.respondWith(
-        fetch(req)
-          .then(response => {
-            if (response && response.status === 200) {
-              safePut(req, response.clone());
-            }
-            return response;
-          })
-          .catch(() => {
-            return caches.match(req).then(cached => cached || caches.match(req, { ignoreSearch: true }));
-          })
-      );
+      event.respondWith((async () => {
+        try {
+          const response = await fetch(req);
+          if (response && response.status === 200) {
+            safePut(req, response.clone());
+          }
+          if (response) return response;
+        } catch (_) {}
+
+        const cached =
+          (await caches.match(req)) ||
+          (await caches.match(req, { ignoreSearch: true }));
+        return cached || networkErrorResponse();
+      })());
       return;
     }
 
-    event.respondWith(
-      caches.match(req).then(cached => {
-        const fetchPromise = fetch(req)
-          .then(response => {
-            if (response && response.status === 200) {
-              safePut(req, response.clone());
-            }
-            return response;
-          })
-          .catch(() => null);
+    event.respondWith((async () => {
+      const cached = await caches.match(req);
+      const fetchPromise = fetch(req)
+        .then(response => {
+          if (response && response.status === 200) {
+            safePut(req, response.clone());
+          }
+          return response;
+        })
+        .catch(() => null);
 
-        // Instant response from cache if available, fallback to network
-        return cached || fetchPromise;
-      })
-    );
+      if (cached) return cached;
+      const netRes = await fetchPromise;
+      return netRes || (await caches.match(req, { ignoreSearch: true })) || networkErrorResponse();
+    })());
     return;
   }
 
   // Cache-first for other static assets (images, icons, fonts)
-  event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(cached => {
-      if (cached) return cached;
+  event.respondWith((async () => {
+    const cached = await caches.match(req, { ignoreSearch: true });
+    if (cached) return cached;
 
-      return fetch(req).then(response => {
-        if (!response || response.status !== 200 || response.type === 'opaque') {
-          return response;
-        }
+    try {
+      const response = await fetch(req);
+      if (response && response.status === 200 && response.type !== 'opaque') {
         safePut(req, response.clone());
-        return response;
-      }).catch(err => {
-        console.warn('Fetch failed for:', req.url, err.message);
-      });
-    })
-  );
+      }
+      return response || networkErrorResponse();
+    } catch (err) {
+      console.warn('Fetch failed for:', req.url, err.message);
+      return networkErrorResponse();
+    }
+  })());
 });
 
 // ============ MESSAGE (for skipWaiting) ============

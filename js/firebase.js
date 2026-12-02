@@ -58,7 +58,9 @@ async function initFirebase(){
     _fbDb = fsMod.getFirestore(_fbApp);
     _fbAuth = authMod.getAuth(_fbApp);
     try {
-      if(authMod.setPersistence && authMod.browserSessionPersistence){
+      if(authMod.setPersistence && authMod.browserLocalPersistence){
+        await authMod.setPersistence(_fbAuth, authMod.browserLocalPersistence);
+      } else if(authMod.setPersistence && authMod.browserSessionPersistence){
         await authMod.setPersistence(_fbAuth, authMod.browserSessionPersistence);
       }
     } catch(persErr){}
@@ -134,11 +136,22 @@ async function createUserWithoutLogout(email, password, userDoc){
   let secondaryAuth = null;
 
   try {
+    if(typeof navigator !== 'undefined' && !navigator.onLine){
+      const netErr = new Error('අන්තර්ජාල සම්බන්ධතාවය නොමැත (Network offline)');
+      netErr.code = 'auth/network-request-failed';
+      throw netErr;
+    }
+
     // Wait briefly for primary Firebase Auth session if still initializing
     await ensureFirebaseAuth();
 
     secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
     secondaryAuth = getAuth(secondaryApp);
+    try {
+      if(_fbModules.authMod.setPersistence && _fbModules.authMod.inMemoryPersistence){
+        await _fbModules.authMod.setPersistence(secondaryAuth, _fbModules.authMod.inMemoryPersistence);
+      }
+    } catch(_){}
 
     let uid = null;
     let createdNewAuthUser = false;
@@ -159,6 +172,9 @@ async function createUserWithoutLogout(email, password, userDoc){
             try { await updatePassword(existingCred.user, password); } catch(_){}
           }
         } catch(signErr){
+          if(signErr && (signErr.code === 'auth/network-request-failed' || signErr.code === 'auth/too-many-requests')){
+            throw signErr;
+          }
           // If password was different, generate a unique auth alias while keeping cleanEmail for display & lookup
           const salt = Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
           authEmail = cleanEmail.replace(/(@.*)$/, `.${salt}$1`);
@@ -258,6 +274,213 @@ async function createUserWithoutLogout(email, password, userDoc){
 
 async function fbCreateUser(email, password, userDoc){
   return await createUserWithoutLogout(email, password, userDoc);
+}
+
+function _isProtectedSuperUser(u){
+  if(typeof window.isProtectedSuperAdmin === 'function' && window.isProtectedSuperAdmin(u)){
+    return true;
+  }
+  if(!u) return false;
+  const protectedEmails = [
+    'info.dimuthudishan2002@gmail.com',
+    'dimuthusandun10@gmail.com',
+    'superadmin@autoparts.local',
+    'superadmin@autoparts.lk'
+  ];
+  if(typeof u === 'string'){
+    const s = u.trim().toLowerCase();
+    return s === 'superadmin' || s === 'dimuthu' || protectedEmails.includes(s);
+  }
+  const role = String(u.role || '').trim().toLowerCase();
+  const username = String(u.username || '').trim().toLowerCase();
+  const email = String(u.email || '').trim().toLowerCase();
+  const authEmail = String(u.authEmail || '').trim().toLowerCase();
+  return (
+    role === 'superadmin' ||
+    username === 'superadmin' ||
+    protectedEmails.includes(email) ||
+    protectedEmails.includes(authEmail)
+  );
+}
+
+async function deleteAuthUser(targetUid, targetEmail = null){
+  if(!_fbReady) await initFirebase();
+  const currentUser = _fbAuth?.currentUser || await ensureFirebaseAuth();
+  if(!currentUser){
+    return { ok: false, reason: 'not-signed-in', message: 'Not authenticated with Firebase Auth' };
+  }
+  if(targetUid && targetUid === currentUser.uid){
+    return { ok: false, reason: 'self', message: 'Cannot delete currently signed-in account' };
+  }
+  if(_isProtectedSuperUser(targetEmail)){
+    return { ok: false, reason: 'protected-superadmin', message: 'Super Admin cannot be deleted' };
+  }
+
+  let idToken = '';
+  try {
+    idToken = await currentUser.getIdToken();
+  } catch(e){
+    return { ok: false, reason: 'token-error', message: e?.message || 'Could not acquire auth token' };
+  }
+
+  const configuredUrl = (typeof window !== 'undefined' && window.FB_ADMIN_DELETE_URL)
+    ? window.FB_ADMIN_DELETE_URL
+    : '/api/delete-auth-user';
+  const candidateUrls = [configuredUrl];
+  if(typeof window !== 'undefined' && !window.FB_ADMIN_DELETE_URL &&
+     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')){
+    candidateUrls.push('http://127.0.0.1:8081/api/delete-auth-user');
+  }
+
+  let lastError = 'Admin delete API unavailable';
+  let lastReason = 'api-unavailable';
+  for(const url of candidateUrls){
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          uid: targetUid || null,
+          email: targetEmail || null
+        })
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+
+      if(res.ok && data && data.ok){
+        return {
+          ok: true,
+          authDeleted: true,
+          alreadyMissing: Boolean(data.alreadyMissing),
+          uid: data.uid || targetUid
+        };
+      }
+
+      if(res.status === 404 || res.status === 405){
+        lastReason = 'endpoint-missing';
+        lastError = `Endpoint not found (${res.status})`;
+        continue;
+      }
+      if(data && data.code === 'protected-superadmin'){
+        return { ok: false, reason: 'protected-superadmin', message: data.error || 'Super Admin cannot be deleted' };
+      }
+      lastReason = data?.code || `http-${res.status}`;
+      lastError = data?.error || `HTTP ${res.status}`;
+      return { ok: false, reason: lastReason, message: lastError };
+    } catch(err){
+      lastReason = 'network-error';
+      lastError = err?.message || 'Network error';
+    }
+  }
+
+  return { ok: false, reason: lastReason, message: lastError };
+}
+
+async function deleteUserCompletely(userOrId){
+  const db = window.DB || {};
+  const me = window.state?.user;
+  if(!me || me.role !== 'superadmin'){
+    return { ok: false, blocked: true, error: 'පරිශීලකයන් මැකීමට අවසර ඇත්තේ Super Admin ට පමණි' };
+  }
+
+  const rawId = typeof userOrId === 'string' ? userOrId : (userOrId?.authUid || userOrId?.id);
+  let target = (typeof userOrId === 'object' && userOrId)
+    ? userOrId
+    : (db.users || []).find(x => x.id === rawId || x.authUid === rawId);
+
+  const targetId = target ? (target.authUid || target.id) : rawId;
+  const secondaryId = (target && target.id && target.id !== targetId) ? target.id : null;
+  const username = target?.username || null;
+  const myUid = me.authUid || me.id;
+
+  if(!targetId){
+    return { ok: false, error: 'පරිශීලක ID එක හමු නොවීය' };
+  }
+  if(targetId === myUid || targetId === me.id || (secondaryId && secondaryId === me.id)){
+    return { ok: false, blocked: true, error: 'ඔබට ඔබගේම ගිණුම මැකිය නොහැක' };
+  }
+  if(_isProtectedSuperUser(target)){
+    return { ok: false, blocked: true, error: '👑 Super Admin ගිණුම කිසිසේත්ම මැකිය නොහැක!' };
+  }
+
+  // Double-check live Firestore user doc so stale local state cannot bypass Super Admin protection
+  try {
+    const remoteUser = await fbGetDirect(COL.users, targetId);
+    if(remoteUser){
+      if(_isProtectedSuperUser(remoteUser)){
+        return { ok: false, blocked: true, error: '👑 Super Admin ගිණුම කිසිසේත්ම මැකිය නොහැක!' };
+      }
+      target = { ...remoteUser, ...(target || {}) };
+    }
+  } catch(_){}
+
+  // 1. Delete from Firebase Authentication via Admin API (skip legacy U1/U2 ids without email)
+  let authRes = { ok: false, reason: 'skipped', message: 'No Firebase Auth UID' };
+  const isLegacyLocalId = /^U\d+$/i.test(String(targetId));
+  const targetEmail = target?.authEmail || target?.email || null;
+  if(!isLegacyLocalId || targetEmail){
+    authRes = await deleteAuthUser(isLegacyLocalId ? null : targetId, targetEmail);
+    if(authRes.reason === 'protected-superadmin'){
+      return { ok: false, blocked: true, error: '👑 Super Admin ගිණුම කිසිසේත්ම මැකිය නොහැක!' };
+    }
+  }
+
+  // 2. Delete user profile document(s) from Firestore
+  try { await fbDelete(COL.users, targetId); } catch(e){ console.warn('User Firestore delete warning:', e); }
+  if(secondaryId){
+    try { await fbDelete(COL.users, secondaryId); } catch(_){}
+  }
+  if(username){
+    try { await fbDelete(COL.users, username); } catch(_){}
+  }
+
+  // 3. Remove from in-memory DB
+  if(Array.isArray(db.users)){
+    db.users = db.users.filter(x =>
+      x.id !== targetId &&
+      x.authUid !== targetId &&
+      (!secondaryId || (x.id !== secondaryId && x.authUid !== secondaryId)) &&
+      (!username || x.username !== username)
+    );
+  }
+
+  // 4. Purge any queued user writes from offline sync queue so they cannot resurrect
+  try {
+    const matchesTarget = (q) => q && q.collection === 'users' && (
+      q.docId === targetId ||
+      (secondaryId && q.docId === secondaryId) ||
+      (username && q.docId === username) ||
+      (q.data && (q.data.id === targetId || q.data.authUid === targetId || (secondaryId && q.data.id === secondaryId)))
+    );
+    const rawQ = localStorage.getItem('pos.syncQueue');
+    if(rawQ){
+      const parsed = JSON.parse(rawQ);
+      if(Array.isArray(parsed)){
+        localStorage.setItem('pos.syncQueue', JSON.stringify(parsed.filter(q => !matchesTarget(q))));
+      }
+    }
+    if(window.Offline && Array.isArray(window.Offline.queue)){
+      window.Offline.queue = window.Offline.queue.filter(q => !matchesTarget(q));
+      if(typeof window.Offline.persist === 'function') window.Offline.persist();
+    }
+  } catch(_){}
+
+  if(window.DB && typeof window.DB._persistLocalNow === 'function'){
+    window.DB._persistLocalNow();
+  } else if(typeof saveDB === 'function'){
+    saveDB(true);
+  }
+
+  return {
+    ok: true,
+    uid: targetId,
+    authDeleted: Boolean(authRes.ok),
+    authReason: authRes.reason || '',
+    authMessage: authRes.message || ''
+  };
 }
 
 /* =====================================================
@@ -1129,6 +1352,8 @@ window.fbSignIn = fbSignIn;
 window.fbSignOut = fbSignOut;
 window.fbCreateUser = fbCreateUser;
 window.createUserWithoutLogout = createUserWithoutLogout;
+window.deleteAuthUser = deleteAuthUser;
+window.deleteUserCompletely = deleteUserCompletely;
 window.ensureFirebaseAuth = ensureFirebaseAuth;
 
 window.BugService = {
@@ -1171,6 +1396,8 @@ window.FB = {
   updatePassword: fbUpdateUserPassword,
   createUser: createUserWithoutLogout,
   createUserWithoutLogout: createUserWithoutLogout,
+  deleteAuthUser: deleteAuthUser,
+  deleteUserCompletely: deleteUserCompletely,
   executeSaleTransaction,
   executeSaleOffline,
   BugService: window.BugService,

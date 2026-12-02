@@ -2,7 +2,7 @@
    js/app.js - Application Lifecycle & Global Event Listeners
    ========================================================= */
 
-const CURRENT_APP_VERSION = 'v2.8.5';
+const CURRENT_APP_VERSION = 'v2.8.6';
 window.CURRENT_APP_VERSION = CURRENT_APP_VERSION;
 function resolveAppVersion(){
   return CURRENT_APP_VERSION;

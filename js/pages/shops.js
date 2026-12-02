@@ -438,6 +438,12 @@ async function submitAssignAdmin(shopId){
         if(btn){ btn.disabled = false; btn.textContent = '✅ පත් කරන්න (Assign Admin)'; }
         return;
       }
+      const cleanInputEmail = (inputEmail || '').toLowerCase().replace(/\s+/g, '');
+      if(cleanInputEmail && (db.users || []).some(u => !u.deleted && u.email && u.email.toLowerCase() === cleanInputEmail)){
+        toast('මෙම Email ලිපිනය දැනටමත් වෙනත් ගිණුමක් සඳහා භාවිතා කර ඇත', 'warn');
+        if(btn){ btn.disabled = false; btn.textContent = '✅ පත් කරන්න (Assign Admin)'; }
+        return;
+      }
 
       const hashedPassword = window.Security ? await window.Security.hashPassword(password) : password;
 
@@ -700,15 +706,21 @@ function openManageShopStaffModal(shopId){
                 </td>
                 <td style="text-align:right">
                   <div class="staff-actions" style="justify-content:flex-end">
-                    <button class="btn btn-sm" onclick="closeModal();openResetPasswordModal('${u.id}')" title="Reset Password">🔑</button>
-                    ${isLocked ? `
-                      <button class="btn btn-sm btn-green" onclick="closeModal();unlockUser('${u.id}')" title="Unlock User">🔓</button>
-                    ` : `
-                      <button class="btn btn-sm btn-red" onclick="closeModal();openLockUserModal('${u.id}')" title="Lock User">🔒</button>
-                    `}
-                    ${u.role !== 'superadmin' ? `
-                      <button class="btn btn-sm btn-red" onclick="closeModal();deleteUser('${u.id}')" title="Delete User">🗑️</button>
-                    ` : ''}
+                    ${(() => {
+                      const uidVal = u.authUid || u.id;
+                      const isProtectedSuper = typeof isProtectedSuperAdmin === 'function' ? isProtectedSuperAdmin(u) : (u.role === 'superadmin');
+                      return `
+                        <button class="btn btn-sm" onclick="closeModal();openResetPasswordModal('${uidVal}')" title="Reset Password">🔑</button>
+                        ${!isProtectedSuper ? (isLocked ? `
+                          <button class="btn btn-sm btn-green" onclick="closeModal();unlockUser('${uidVal}')" title="Unlock User">🔓</button>
+                        ` : `
+                          <button class="btn btn-sm btn-red" onclick="closeModal();openLockUserModal('${uidVal}')" title="Lock User">🔒</button>
+                        `) : ''}
+                        ${!isProtectedSuper ? `
+                          <button class="btn btn-sm btn-red" onclick="closeModal();deleteUser('${uidVal}')" title="Delete User">🗑️</button>
+                        ` : ''}
+                      `;
+                    })()}
                   </div>
                 </td>
               </tr>`;
@@ -887,12 +899,25 @@ async function confirmDeleteShop(shopId){
   const db = window.DB || {};
   const idx = (db.shops || []).findIndex(s => s.id === shopId);
   if(idx >= 0){
-    const removed = db.shops.splice(idx, 1)[0];
+    const targetShop = { ...db.shops[idx] };
     if(window.FB && window.FB.fbDelete){
-      await window.FB.fbDelete(window.FB.COL.shops, shopId);
+      const deleted = await window.FB.fbDelete(window.FB.COL.shops, shopId);
+      if(deleted === false){
+        // Restore shop locally if fbDelete removed it during permission-denied fallback
+        if(!db.shops.some(s => s.id === shopId)){
+          db.shops.splice(idx, 0, targetShop);
+        }
+        if(typeof saveDB === 'function') saveDB();
+        toast('❌ සාප්පුව මැකීමට අවසර නැත (Permission denied — කරුණාකර නැවත පිවිසෙන්න)', 'err');
+        closeModal();
+        render();
+        return;
+      }
     }
+    const remIdx = (db.shops || []).findIndex(s => s.id === shopId);
+    if(remIdx >= 0) db.shops.splice(remIdx, 1);
     if(typeof saveDB === 'function') saveDB();
-    toast(`සාප්පුව (${removed.name}) සාර්ථකව ඉවත් කළා ✅`);
+    toast(`සාප්පුව (${targetShop.name}) සාර්ථකව ඉවත් කළා ✅`);
   }
   closeModal();
   render();
