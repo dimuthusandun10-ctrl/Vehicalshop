@@ -285,12 +285,13 @@ async function doLogin(){
     }
 
     const normalized = u.toLowerCase();
+    const isSuperAlias = !normalized.includes('@') && isSuperAdminIdentifier(normalized);
     let email = normalized;
-    if(normalized === 'dimuthusandun10@gmail.com'){
-      email = 'dimuthusandun10@gmail.com';
-    } else if(isSuperAdminIdentifier(normalized)){
+    if(normalized.includes('@')){
+      email = normalized;
+    } else if(isSuperAlias){
       email = 'info.dimuthudishan2002@gmail.com';
-    } else if(!normalized.includes('@')){
+    } else {
       email = `${normalized}@autoparts.local`;
     }
 
@@ -303,10 +304,10 @@ async function doLogin(){
         (isSuperAdminIdentifier(normalized) && (x.role === 'superadmin' || x.username === 'superadmin'))
       )
     );
-    if(localUser && !isSuperAdminIdentifier(normalized)){
+    if(localUser && !normalized.includes('@')){
       if(localUser.authEmail){
         email = localUser.authEmail;
-      } else if(!u.includes('@') && localUser.email){
+      } else if(localUser.email){
         email = localUser.email;
       }
     }
@@ -341,7 +342,35 @@ async function doLogin(){
       throw new Error('Firebase Authentication සේවාව සම්බන්ධ කළ නොහැක.');
     }
 
-    const credential = await authMod.signInWithEmailAndPassword(auth, email, p);
+    let credential;
+    try {
+      credential = await authMod.signInWithEmailAndPassword(auth, email, p);
+    } catch(primaryAuthErr){
+      const isCredErr = primaryAuthErr && (
+        primaryAuthErr.code === 'auth/invalid-credential' ||
+        primaryAuthErr.code === 'auth/user-not-found' ||
+        primaryAuthErr.code === 'auth/wrong-password'
+      );
+      if(isCredErr && isSuperAlias){
+        const altSuperEmails = PROTECTED_SUPERADMIN_EMAILS.filter(e => e !== email.toLowerCase());
+        let lastErr = primaryAuthErr;
+        for(const altEmail of altSuperEmails){
+          try {
+            credential = await authMod.signInWithEmailAndPassword(auth, altEmail, p);
+            email = altEmail;
+            break;
+          } catch(altErr){
+            lastErr = altErr;
+            if(altErr && (altErr.code === 'auth/too-many-requests' || altErr.code === 'auth/network-request-failed')){
+              throw altErr;
+            }
+          }
+        }
+        if(!credential) throw lastErr;
+      } else {
+        throw primaryAuthErr;
+      }
+    }
     const authUid = credential.user.uid;
 
     if(window.FB && typeof window.FB.resetPermissionDenied === 'function'){
