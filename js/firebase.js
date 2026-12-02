@@ -244,6 +244,9 @@ async function createUserWithoutLogout(email, password, userDoc){
       throw (lastWriteErr || new Error('Failed to save user profile to Firestore.'));
     }
 
+    // 3b. Index username & display email -> authEmail for cross-PC login resolution
+    await upsertLoginIndex(userData.username, cleanEmail, authEmail);
+
     // 4. Update local in-memory DB and cache only after Firestore write succeeds
     if(!db.users) db.users = [];
     const idx = db.users.findIndex(x => x.id === uid || x.authUid === uid || (x.username && userDoc.username && x.username.toLowerCase() === userDoc.username.toLowerCase()));
@@ -269,6 +272,90 @@ async function createUserWithoutLogout(email, password, userDoc){
     if(secondaryApp){
       try { await deleteApp(secondaryApp); } catch(_){}
     }
+  }
+}
+
+async function upsertLoginIndex(username, email, authEmail){
+  try {
+    const resolvedAuth = String(authEmail || email || '').trim().toLowerCase();
+    if(!resolvedAuth || !resolvedAuth.includes('@')) return false;
+    if(!_fbReady) await initFirebase();
+    if(!_fbReady || !_fbDb || !_fbModules?.fsMod) return false;
+    if(!_fbAuth?.currentUser) return false;
+
+    const { doc, setDoc } = _fbModules.fsMod;
+    const keys = new Set();
+    const uKey = String(username || '').trim().toLowerCase().replace(/[\/#?[\]]+/g, '_');
+    const eKey = String(email || '').trim().toLowerCase().replace(/[\/#?[\]]+/g, '_');
+    if(uKey) keys.add(uKey);
+    if(eKey && eKey !== resolvedAuth) keys.add(eKey);
+
+    const payload = { authEmail: resolvedAuth, updatedAt: new Date().toISOString() };
+    for(const key of keys){
+      try {
+        await setDoc(doc(_fbDb, 'loginIndex', key), payload, { merge: true });
+      } catch(_){}
+    }
+    return true;
+  } catch(_){
+    return false;
+  }
+}
+
+async function resolveLoginEmail(identifier){
+  try {
+    const key = String(identifier || '').trim().toLowerCase().replace(/[\/#?[\]]+/g, '_');
+    if(!key) return null;
+    if(!_fbReady) await initFirebase();
+    if(!_fbReady || !_fbDb || !_fbModules?.fsMod) return null;
+    const { doc, getDoc } = _fbModules.fsMod;
+    const snap = await getDoc(doc(_fbDb, 'loginIndex', key));
+    if(snap.exists()){
+      const d = snap.data();
+      return d?.authEmail || null;
+    }
+    return null;
+  } catch(_){
+    return null;
+  }
+}
+
+async function findUserDocByAuthUid(authUid, authEmail = ''){
+  try {
+    if(!_fbReady) await initFirebase();
+    if(!_fbReady || !_fbDb || !_fbModules?.fsMod) return null;
+    const { collection, query, where, getDocs } = _fbModules.fsMod;
+
+    if(authUid){
+      try {
+        const s1 = await getDocs(query(collection(_fbDb, 'users'), where('authUid', '==', authUid)));
+        if(!s1.empty){
+          const d = s1.docs[0];
+          return { id: d.id, ...d.data() };
+        }
+      } catch(_){}
+    }
+
+    const cleanEmail = String(authEmail || '').trim().toLowerCase();
+    if(cleanEmail){
+      try {
+        const s2 = await getDocs(query(collection(_fbDb, 'users'), where('authEmail', '==', cleanEmail)));
+        if(!s2.empty){
+          const d = s2.docs[0];
+          return { id: d.id, ...d.data() };
+        }
+      } catch(_){}
+      try {
+        const s3 = await getDocs(query(collection(_fbDb, 'users'), where('email', '==', cleanEmail)));
+        if(!s3.empty){
+          const d = s3.docs[0];
+          return { id: d.id, ...d.data() };
+        }
+      } catch(_){}
+    }
+    return null;
+  } catch(_){
+    return null;
   }
 }
 
@@ -1394,6 +1481,9 @@ window.FB = {
   signIn: fbSignIn,
   signOut: fbSignOut,
   updatePassword: fbUpdateUserPassword,
+  upsertLoginIndex,
+  resolveLoginEmail,
+  findUserDocByAuthUid,
   createUser: createUserWithoutLogout,
   createUserWithoutLogout: createUserWithoutLogout,
   deleteAuthUser: deleteAuthUser,

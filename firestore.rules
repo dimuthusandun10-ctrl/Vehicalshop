@@ -317,6 +317,21 @@ service cloud.firestore {
     }
 
     // ═══════════════════════════════════════════════
+    // 20b. USERNAME / ALIAS LOGIN INDEX (Single-doc get only, no list)
+    // ═══════════════════════════════════════════════
+
+    match /loginIndex/{lookupKey} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isSignedIn() && (
+        isSuper() ||
+        isAdmin() ||
+        request.resource.data.authEmail == request.auth.token.email
+      );
+      allow delete: if isSuper() || isAdmin();
+    }
+
+    // ═══════════════════════════════════════════════
     // 21. DEFAULT DENY — catch-all for unknown paths
     // ═══════════════════════════════════════════════
     

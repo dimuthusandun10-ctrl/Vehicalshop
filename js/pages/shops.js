@@ -535,7 +535,11 @@ async function submitAssignAdmin(shopId){
     if(typeof saveDB === 'function') saveDB();
 
     closeModal();
-    toast('Admin සාර්ථකව පත් කරන ලදී! ✅');
+    const createdUser = (db.users || []).find(x => x.shopId === shopId && x.role === 'admin' && !x.deleted);
+    const loginIdHint = createdUser?.authEmail || createdUser?.email;
+    toast(loginIdHint
+      ? `Admin සාර්ථකව පත් කරන ලදී! (Login: ${createdUser.username || loginIdHint} / ${loginIdHint}) ✅`
+      : 'Admin සාර්ථකව පත් කරන ලදී! ✅');
     render();
   } catch(err){
     console.error('Assign admin error:', err);

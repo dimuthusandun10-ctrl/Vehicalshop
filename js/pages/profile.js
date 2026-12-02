@@ -293,6 +293,7 @@ function renderStaffControlSection(){
                     <b>${esc(u.name)}</b>
                     ${isSelf ? '<span style="color:var(--primary);font-size:11px;margin-left:4px">(ඔබ)</span>' : ''}
                     <div style="font-size:11px;color:var(--muted)">${esc(u.email || u.username+'@autoparts.lk')}</div>
+                    ${u.authEmail && u.authEmail !== u.email ? `<div style="font-size:10.5px;color:#38bdf8">Auth: ${esc(u.authEmail)}</div>` : ''}
                   </div>
                 </div>
               </td>

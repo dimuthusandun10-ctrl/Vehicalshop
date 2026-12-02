@@ -348,6 +348,12 @@ async function doLogin(){
       } else if(localUser.email){
         email = localUser.email;
       }
+    } else if(!localUser && !isSuperAlias && window.FB && typeof window.FB.resolveLoginEmail === 'function'){
+      // On a new PC with empty localStorage, look up username or display email -> authEmail in Firestore loginIndex
+      const indexedEmail = await window.FB.resolveLoginEmail(normalized);
+      if(indexedEmail){
+        email = indexedEmail;
+      }
     }
 
     // 3. Status checks
@@ -448,6 +454,11 @@ async function doLogin(){
         user = await window.FB.fbGet('users', authUid);
       } catch(e){}
     }
+    if(!user && window.FB && typeof window.FB.findUserDocByAuthUid === 'function'){
+      try {
+        user = await window.FB.findUserDocByAuthUid(authUid, resolvedAuthEmail);
+      } catch(e){}
+    }
     if(!user){
       user = (db.users || []).find(x => x.id === authUid || x.authUid === authUid) || null;
     }
@@ -540,6 +551,7 @@ async function doLogin(){
           authUid: authUid,
           username: user.username || u,
           email: user.email || email,
+          authEmail: resolvedAuthEmail,
           role: user.role,
           name: user.name,
           shopId: user.shopId,
@@ -550,6 +562,9 @@ async function doLogin(){
           updatedAt: new Date().toISOString()
         });
       } catch(syncErr){}
+    }
+    if(window.FB && typeof window.FB.upsertLoginIndex === 'function'){
+      window.FB.upsertLoginIndex(user.username || u, user.email, resolvedAuthEmail).catch(() => {});
     }
 
     // Update in-memory db.users
@@ -707,6 +722,15 @@ async function doLogin(){
       showSyncIndicator('Cloud වෙතින් දත්ත සමමුහුර්ත වෙමින්...');
       db.loadAll(true).then(() => {
         hideSyncIndicator();
+        // Backfill loginIndex once per session for existing users so username login works on other PCs
+        if((user.role === 'superadmin' || user.role === 'admin') && window.FB?.upsertLoginIndex && !sessionStorage.getItem('pos.loginIndexSynced')){
+          sessionStorage.setItem('pos.loginIndexSynced', '1');
+          (db.users || []).forEach(uDoc => {
+            if(uDoc && !uDoc.deleted && uDoc.username && (uDoc.authEmail || uDoc.email)){
+              window.FB.upsertLoginIndex(uDoc.username, uDoc.email, uDoc.authEmail || uDoc.email).catch(() => {});
+            }
+          });
+        }
         if(db.shops && db.shops.length > 0){
           state.activeShop = db.shops.find(s => s.id === state.activeShopId) || state.activeShop || db.shops[0];
           state.activeShopId = state.activeShop?.id || state.activeShopId;
