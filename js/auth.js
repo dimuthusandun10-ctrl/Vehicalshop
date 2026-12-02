@@ -124,58 +124,96 @@ function togglePasswordVisibility(){
 }
 
 function showForgotHelp(){
+  const curInput = (document.getElementById('lUser')?.value || '').trim();
+  const norm = curInput.toLowerCase();
+  const defaultResetEmail = (!curInput || isProtectedSuperAdmin(norm))
+    ? 'dimuthusandun10@gmail.com'
+    : (norm.includes('@') ? norm : '');
+
   openModal(
     '🔑 මුරපදය අමතක වුනාද?',
-    'Password Reset — Admin Contact Required',
+    'Password Reset',
   `<div style="text-align:center;padding:8px 0 4px">
-     <div style="font-size:52px;margin-bottom:14px">🔑</div>
+     <div style="font-size:48px;margin-bottom:10px">🔑</div>
      
-     <div style="font-size:14.5px;font-weight:600;margin-bottom:10px">
-       මුරපදය Reset කිරීමට පරිපාලක අමතන්න
+     <div style="font-size:14.5px;font-weight:600;margin-bottom:8px">
+       මුරපදය Reset කිරීම
      </div>
-     
-     <p style="font-size:12.5px;color:var(--muted);line-height:1.7;
-               margin-bottom:18px;max-width:340px;margin-left:auto;
-               margin-right:auto">
-       ආරක්ෂාව සඳහා, මුරපද වෙනස් කිරීම පරිපාලක (Admin) හෝ 
-       සුපිරි පරිපාලක (Super Admin) විසින්ම සිදු කළ යුතුයි.
-     </p>
+
+     <div style="background:rgba(56,189,248,0.08);
+                  border:1px solid rgba(56,189,248,0.28);
+                  border-radius:12px;padding:14px;margin:0 auto 14px;
+                  max-width:350px;text-align:left">
+       <div style="font-size:12px;color:#38bdf8;font-weight:700;margin-bottom:6px">
+         👑 Super Admin / Email Password Reset Link යවන්න
+       </div>
+       <input type="email" id="resetEmailInp" value="${esc(defaultResetEmail)}" placeholder="dimuthusandun10@gmail.com" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--txt);margin-bottom:8px">
+       <button type="button" id="btnSendResetEmail" class="btn btn-primary" style="width:100%;font-weight:700" onclick="sendPasswordResetFromLogin()">
+         📧 Reset Link එක Email වෙත යවන්න
+       </button>
+       <div id="resetEmailMsg" style="font-size:12px;margin-top:8px;line-height:1.5"></div>
+     </div>
 
      <div style="background:rgba(245,158,11,0.08);
                   border:1px solid rgba(245,158,11,0.25);
-                  border-radius:12px;padding:14px;margin:0 auto;
-                  max-width:340px;text-align:left">
-       
+                  border-radius:12px;padding:12px 14px;margin:0 auto;
+                  max-width:350px;text-align:left">
        <div style="font-size:11.5px;color:var(--muted);
                    text-transform:uppercase;letter-spacing:0.5px;
-                   margin-bottom:10px;font-weight:600">
-         📋 කුමක් කළ යුතුද?
+                   margin-bottom:6px;font-weight:600">
+         📋 කාර්ය මණ්ඩලය (Cashier / Admin) සඳහා
        </div>
-       
-       <div style="font-size:12.5px;line-height:1.9;color:var(--txt)">
-         1️⃣ ඔබේ Admin වෙත පණිවිඩයක් යවන්න<br>
-         2️⃣ ඔබේ Username එක දෙන්න<br>
-         3️⃣ නව මුරපදයක් ලබා ගන්න<br>
-         4️⃣ නැවත පිවිසෙන්න
+       <div style="font-size:12px;line-height:1.8;color:var(--txt)">
+         1️⃣ ඔබේ Admin / Super Admin වෙත දන්වන්න<br>
+         2️⃣ ඔබේ Username එක දී නව මුරපදයක් ලබා ගන්න
        </div>
      </div>
-
-     <div style="margin-top:16px;font-size:11.5px;color:var(--muted)">
-       📞 Admin ගේ දුරකථන අංකය දන්නේ නැත්නම්,<br>
-       ඔබේ සාප්පුවේ අයිතිකරු අමතන්න.
-     </div>
-
-     <div style="margin-top:14px;padding-top:14px;border-top:1px dashed var(--line);
-                font-size:11.5px;color:var(--muted);max-width:340px;
-                margin-left:auto;margin-right:auto">
-      👑 සුපිරි පරිපාලක (Super Admin) නම්:<br>
-      ඔබේ Firebase Console එකෙන් හෝ<br>
-      පද්ධතියේ අයිතිකරු අමතන්න.
-    </div>
    </div>`,
-  `<div style="display:flex;gap:8px;justify-content:flex-end;width:100%"><button class="btn btn-secondary" onclick="openContactModal()">📞 Contact Us</button><button class="btn btn-primary" onclick="closeModal()">හරි, තේරුණා</button></div>`,
+  `<div style="display:flex;gap:8px;justify-content:flex-end;width:100%"><button class="btn btn-secondary" onclick="openContactModal()">📞 Contact Us</button><button class="btn btn-primary" onclick="closeModal()">වසන්න (Close)</button></div>`,
   false);
 }
+
+async function sendPasswordResetFromLogin(){
+  const inp = document.getElementById('resetEmailInp');
+  const btn = document.getElementById('btnSendResetEmail');
+  const msg = document.getElementById('resetEmailMsg');
+  let email = (inp?.value || '').trim().toLowerCase();
+
+  if(!email || isProtectedSuperAdmin(email) && !email.includes('@')){
+    email = 'dimuthusandun10@gmail.com';
+    if(inp) inp.value = email;
+  }
+  if(!email.includes('@')){
+    if(msg){ msg.style.color = '#ef4444'; msg.textContent = '❌ කරුණාකර වලංගු Email ලිපිනයක් ඇතුළත් කරන්න.'; }
+    return;
+  }
+
+  if(btn) btn.disabled = true;
+  if(msg){ msg.style.color = '#94a3b8'; msg.textContent = '⏳ Reset link යවමින් පවතී...'; }
+
+  try {
+    await window.FB.initFirebase();
+    const authMod = window.FB.getAuthModule();
+    const auth = window.FB.getAuth();
+    if(!auth || !authMod || typeof authMod.sendPasswordResetEmail !== 'function'){
+      throw new Error('Firebase Auth සේවාව සූදානම් නැත.');
+    }
+    await authMod.sendPasswordResetEmail(auth, email);
+    if(msg){
+      msg.style.color = '#10b981';
+      msg.textContent = `✅ මුරපද Reset Link එක ${email} වෙත යවන ලදී! Gmail Inbox / Spam පරීක්ෂා කර එම link එකෙන් නව password එක සකසන්න.`;
+    }
+  } catch(err){
+    console.warn('Password reset email error:', err);
+    if(msg){
+      msg.style.color = '#ef4444';
+      msg.textContent = '❌ Reset email යැවීම අසාර්ථකයි: ' + (err.code || err.message || 'Error');
+    }
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+window.sendPasswordResetFromLogin = sendPasswordResetFromLogin;
 
 function initLoginEnhancements(){
   const pass = document.getElementById('lPass');
